@@ -4,13 +4,20 @@ import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { SetMetadata } from '@nestjs/common';
+import { InjectRedis } from '@nestjs-modules/ioredis';
+import Redis from 'ioredis';
 
 export const IS_PUBLIC_KEY = 'isPublic';
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(private jwtService: JwtService, private reflector: Reflector, private config: ConfigService) {}
+  constructor(
+    private jwtService: JwtService,
+    private reflector: Reflector,
+    private config: ConfigService,
+    @InjectRedis() private readonly redis: Redis,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
@@ -28,10 +35,15 @@ export class JwtAuthGuard implements CanActivate {
     }
     try {
       const payload = await this.jwtService.verifyAsync(token, {
-        secret: this.config.get<string>('JWT_SECRET', 'default-secret-key-change-it'),
+        secret: this.config.getOrThrow<string>('JWT_SECRET'),
       });
+      const isRevoked = await this.redis.get(`revoked_user:${payload.id}`);
+      if (isRevoked) {
+        throw new UnauthorizedException('Tài khoản đã bị vô hiệu hóa');
+      }
       request['user'] = payload;
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
       throw new UnauthorizedException();
     }
     return true;
@@ -49,5 +61,5 @@ export class JwtAuthGuard implements CanActivate {
   }
 }
 
-// Temporary empty Strategy if we're using custom guard
+// Placeholder strategy kept for module provider compatibility
 export class JwtStrategy {}

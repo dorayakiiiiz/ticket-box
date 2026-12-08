@@ -18,10 +18,10 @@ export default function SeatMapPage() {
   const { isAuthenticated } = useAuthStore();
 
   const [concert, setConcert] = useState<Concert | null>(null);
-  const [sel, setSel] = useState<(TicketType & { available: number; soldOut: boolean }) | null>(null);
+  // Store selectedTypeId instead of a snapshot object so SWR updates stay live
+  const [selectedTypeId, setSelectedTypeId] = useState<string | null>(null);
   const [qty, setQty] = useState(1);
 
-  // Booking Flow State
   const [bookingState, setBookingState] = useState<'idle' | 'submitting' | 'polling' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
   const [captchaToken, setCaptchaToken] = useState('');
@@ -29,8 +29,27 @@ export default function SeatMapPage() {
   const turnstileRef = useRef<TurnstileInstance | null>(null);
   const pollRef = useRef<NodeJS.Timeout | null>(null);
   const pollFailCount = useRef(0);
+  const pollTickCount = useRef(0);
 
-  // Khởi tạo key 1 lần duy nhất khi mount, lưu vào sessionStorage để hỗ trợ nhiều tab/reload
+  // Poll live Redis availability every 5s
+  const { data: availability } = useSWR<ConcertAvailability>(
+    id ? `/concerts/${id}/availability` : null,
+    availabilityFetcher,
+    { refreshInterval: 5000 },
+  );
+
+  const ticketTypes = (concert?.ticketTypes ?? []).map((tt) => {
+    const avail = availability?.ticketTypes?.find((a) => a.id === tt.id);
+    return {
+      ...tt,
+      available: avail ? avail.available : tt.totalQuantity - tt.soldQuantity,
+      soldOut: avail ? avail.soldOut : tt.soldQuantity >= tt.totalQuantity,
+    };
+  });
+
+  const sel = ticketTypes.find((tt) => tt.id === selectedTypeId) ?? null;
+
+  // Persist a per-tab idempotency key in sessionStorage across reloads
   useEffect(() => {
     const keyName = `booking_intent_${id}`;
     let key = sessionStorage.getItem(keyName);
@@ -51,14 +70,32 @@ export default function SeatMapPage() {
     idempotencyKeyRef.current = newKey;
   }, [id]);
 
+  const resetCaptcha = useCallback(() => {
+    setCaptchaToken('');
+    turnstileRef.current?.reset();
+  }, []);
+
   const handleBooking = useCallback(async () => {
     if (!sel || !isAuthenticated) {
-      if (!isAuthenticated) setErrorMsg('Vui lòng đăng nhập để đặt vé.');
+      if (!isAuthenticated) {
+        setBookingState('error');
+        setErrorMsg('Vui lòng đăng nhập để đặt vé.');
+      }
+      return;
+    }
+    if (sel.soldOut || sel.available < qty) {
+      setBookingState('error');
+      setErrorMsg('Loại vé này vừa hết hoặc không đủ số lượng yêu cầu.');
       return;
     }
     if (!captchaToken) {
+      setBookingState('error');
       setErrorMsg('Vui lòng xác minh Captcha (Tick chọn ô bên dưới).');
       return;
+    }
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
     }
     setBookingState('submitting');
     setErrorMsg('');
@@ -67,37 +104,48 @@ export default function SeatMapPage() {
       const result = await bookingService.createBooking(sel.id, qty, idempotencyKeyRef.current!, captchaToken);
       setBookingState('polling');
       pollFailCount.current = 0;
+      pollTickCount.current = 0;
 
       pollRef.current = setInterval(async () => {
+        pollTickCount.current += 1;
+        if (pollTickCount.current > 30) {
+          if (pollRef.current) clearInterval(pollRef.current);
+          setBookingState('error');
+          setErrorMsg('Hệ thống xử lý quá lâu. Vui lòng thử lại.');
+          resetIdempotencyKey();
+          resetCaptcha();
+          return;
+        }
         try {
           const status = await bookingService.checkStatus(result.idempotencyKey);
           if (status.status === 'completed' && status.orderId) {
             if (pollRef.current) clearInterval(pollRef.current);
-            // Thành công -> Sang trang Checkout để thanh toán, truyền theo orderId
+            // Clear consumed idempotency key so subsequent bookings generate a fresh one
+            sessionStorage.removeItem(`booking_intent_${id}`);
             router.push(`/checkout/${id}?ticketTypeId=${sel.id}&qty=${qty}&orderId=${status.orderId}`);
           } else if (status.status === 'failed') {
-            // Trường hợp backend chủ động trả về failed
             if (pollRef.current) clearInterval(pollRef.current);
             setBookingState('error');
             setErrorMsg('Đã có lỗi xảy ra khi tạo đơn hàng. Vui lòng thử lại.');
             resetIdempotencyKey();
+            resetCaptcha();
           }
-        } catch (e) {
-          // Xử lý lỗi khi polling (ví dụ: network error)
+        } catch {
           pollFailCount.current += 1;
           if (pollFailCount.current >= 5) {
             if (pollRef.current) clearInterval(pollRef.current);
             setBookingState('error');
             setErrorMsg('Lỗi kết nối khi đang tạo đơn. Vui lòng kiểm tra lại kết nối và thử lại.');
             resetIdempotencyKey();
-            turnstileRef.current?.reset();
+            resetCaptcha();
           }
         }
       }, 2000);
     } catch (err: any) {
       setBookingState('error');
-      resetIdempotencyKey(); // Sinh key mới để thử lại
-      turnstileRef.current?.reset(); // <== Bắt buộc phải reset Captcha vì Token chỉ dùng được 1 lần!
+      resetIdempotencyKey();
+      // Reset single-use Turnstile token before retrying
+      resetCaptcha();
 
       const status = err.response?.status;
       const msg = err.response?.data?.message;
@@ -119,9 +167,9 @@ export default function SeatMapPage() {
         setErrorMsg(`Lỗi hệ thống (${status}): ${msg || 'Vui lòng thử lại sau.'}`);
       }
     }
-  }, [sel, qty, isAuthenticated, id, router, captchaToken]);
+  }, [sel, qty, isAuthenticated, id, router, captchaToken, resetIdempotencyKey, resetCaptcha]);
 
-  // Fetch concert data (tên, venue, date, ticketTypes) từ Postgres
+  // Fetch concert metadata from Postgres
   useEffect(() => {
     if (!id) return;
     concertService.getById(id).then((c) => {
@@ -133,26 +181,9 @@ export default function SeatMapPage() {
     }).catch(() => { });
   }, [id, router]);
 
-  // SWR poll availability mỗi 5s — cập nhật số vé real-time từ Redis
-  const { data: availability } = useSWR<ConcertAvailability>(
-    id ? `/concerts/${id}/availability` : null,
-    availabilityFetcher,
-    { refreshInterval: 5000 },
-  );
-
   if (!concert) {
     return <div className="min-h-screen pt-20 text-center text-gray-500">Đang tải...</div>;
   }
-
-  // Merge availability (Redis real-time) vào ticketTypes (Postgres)
-  const ticketTypes = concert.ticketTypes.map((tt) => {
-    const avail = availability?.ticketTypes?.find((a) => a.id === tt.id);
-    return {
-      ...tt,
-      available: avail ? avail.available : tt.totalQuantity - tt.soldQuantity,
-      soldOut: avail ? avail.soldOut : tt.soldQuantity >= tt.totalQuantity,
-    };
-  });
 
   const D = { fontFamily: "'Barlow Condensed', sans-serif" };
   const dateStr = new Date(concert.date).toLocaleDateString('vi-VN', {
@@ -162,23 +193,19 @@ export default function SeatMapPage() {
     hour: '2-digit', minute: '2-digit',
   });
 
-  // maxQty: giới hạn bởi maxPerUser VÀ số vé còn lại
   const maxQty = sel ? Math.min(sel.maxPerUser, sel.available) : 1;
 
-  // ─── ZoneBtn: Nút trên sơ đồ sân khấu ────────────────────────────────────
-  // Tìm ticketType theo tên (best-effort matching giữa label trên map và ticketType.name)
+  // Stage map zone button matching ticket type by name
   function ZoneBtn({ name, label, rows = 1 }: { name: string; label?: string; rows?: number }) {
-    // Tìm ticketType có tên gần giống label trên sơ đồ
     const tt = ticketTypes.find(t =>
       t.name.toUpperCase().includes(name.toUpperCase()) ||
       name.toUpperCase().includes(t.name.toUpperCase())
     );
-    // Nếu không match được ticketType nào → hiện nút xám placeholder
     const color = tt?.colorCode || '#555';
     const active = sel && tt && sel.id === tt.id;
     return (
       <button
-        onClick={() => { if (tt && !tt.soldOut) { setSel(tt); setQty(1); } }}
+        onClick={() => { if (tt && !tt.soldOut) { setSelectedTypeId(tt.id); setQty(1); } }}
         className="flex items-center justify-center text-[9px] md:text-xs font-black uppercase tracking-wider border-2 transition-all hover:brightness-110 py-3 px-1 md:py-4"
         style={{
           backgroundColor: color + '30',
@@ -195,7 +222,6 @@ export default function SeatMapPage() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Header bar — giữ nguyên style ban đầu */}
       <div className="border-b border-[#222] bg-[#0a0a0a] px-6 py-4 flex items-center justify-between">
         <button onClick={() => router.back()} className="flex items-center gap-2 text-[11px] md:text-xs font-semibold text-gray-500 hover:text-white uppercase tracking-widest"><ChevronLeft size={14} /> Trở về</button>
         <div className="text-center">
@@ -206,18 +232,15 @@ export default function SeatMapPage() {
       </div>
 
       <div className="flex flex-col lg:flex-row flex-1">
-        {/* ────── Seat Map: ảnh sơ đồ từ DB (hoặc fallback) ────── */}
         <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-10 bg-[#0D0D0D]">
           {concert.seatMapImageUrl ? (
-            /* Hiển thị ảnh sơ đồ admin đã upload */
             <div className="w-full flex flex-col items-center gap-4">
               <p className="text-[11px] md:text-xs font-mono tracking-[0.2em] text-[#CCFF00] uppercase">
                 Chọn khu vực — Tham khảo sơ đồ
               </p>
-              {/* Seat map image — full width, click to zoom */}
               <div
                 className="w-full relative overflow-hidden border border-white/10 cursor-zoom-in group"
-                onClick={() => window.open(concert.seatMapImageUrl!, '_blank')}
+                onClick={() => window.open(concert.seatMapImageUrl!, '_blank', 'noopener,noreferrer')}
                 title="Nhấn để xem ảnh đầy đủ"
               >
                 <img
@@ -232,12 +255,12 @@ export default function SeatMapPage() {
                   </span>
                 </div>
               </div>
-              {/* Legend — hiện các loại vé thật từ backend */}
+              {/* Zone legend */}
               <div className="flex flex-wrap justify-center gap-x-5 gap-y-2">
                 {ticketTypes.map(tt => (
                   <button
                     key={tt.id}
-                    onClick={() => { if (!tt.soldOut) { setSel(tt); setQty(1); } }}
+                    onClick={() => { if (!tt.soldOut) { setSelectedTypeId(tt.id); setQty(1); } }}
                     className={`flex items-center gap-1.5 px-3 py-1 border transition-all ${sel?.id === tt.id
                       ? 'border-white/40 bg-white/10'
                       : tt.soldOut
@@ -254,7 +277,7 @@ export default function SeatMapPage() {
               <p className="text-[10px] text-gray-600 font-mono">Nhấn vào tên khu vực để chọn, hoặc chọn từ danh sách bên phải</p>
             </div>
           ) : (
-            /* Fallback: chưa có ảnh → hiển thị danh sách zone dạng text */
+            /* Fallback zone list when no seat map image is uploaded */
             <div className="w-full max-w-xl lg:max-w-3xl flex flex-col gap-3">
               <p className="text-[11px] md:text-xs font-mono tracking-[0.2em] text-[#CCFF00] uppercase text-center mb-2">
                 Chọn khu vực
@@ -263,7 +286,7 @@ export default function SeatMapPage() {
                 {ticketTypes.map(tt => (
                   <button
                     key={tt.id}
-                    onClick={() => { if (!tt.soldOut) { setSel(tt); setQty(1); } }}
+                    onClick={() => { if (!tt.soldOut) { setSelectedTypeId(tt.id); setQty(1); } }}
                     disabled={tt.soldOut}
                     className="flex flex-col items-center justify-center py-5 px-3 border-2 transition-all font-black uppercase tracking-wider text-xs"
                     style={{
@@ -291,7 +314,6 @@ export default function SeatMapPage() {
           )}
         </div>
 
-        {/* ────── Sidebar — giữ nguyên style, chuyển sang ticketTypes thật ────── */}
         <div className="w-full lg:w-80 border-l border-[#222] bg-[#0a0a0a] flex flex-col">
           <div className="p-5 border-b border-[#222]">
             <div className="text-[10px] md:text-xs font-mono tracking-[0.2em] text-gray-400 uppercase mb-1">{dateStr} - {timeStr}</div>
@@ -302,7 +324,7 @@ export default function SeatMapPage() {
           <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-1">
             <div className="text-[10px] md:text-xs font-mono tracking-[0.15em] text-gray-500 uppercase mb-2">Giá vé</div>
             {ticketTypes.map(tt => (
-              <button key={tt.id} onClick={() => { if (!tt.soldOut) { setSel(tt); setQty(1); } }}
+              <button key={tt.id} onClick={() => { if (!tt.soldOut) { setSelectedTypeId(tt.id); setQty(1); } }}
                 disabled={tt.soldOut}
                 className={`flex items-center justify-between px-3 py-2 transition-all border text-left ${sel?.id === tt.id
                   ? 'border-[#CCFF00]/50 bg-[#CCFF00]/5'
@@ -324,7 +346,7 @@ export default function SeatMapPage() {
             ))}
           </div>
 
-          {/* Chọn số lượng + Tiếp tục */}
+          {/* Quantity selection and submit */}
           {sel ? (
             <div className="p-5 border-t border-[#222]">
               <div className="text-xs md:text-sm font-black uppercase tracking-wide mb-1" style={{ color: sel.colorCode || '#CCFF00' }}>{sel.name}</div>
@@ -341,7 +363,7 @@ export default function SeatMapPage() {
                 <span className="text-[11px] md:text-xs text-gray-400">Tổng</span>
                 <span style={D} className="text-2xl font-black text-[#CCFF00]">{fmt(sel.price * qty)}đ</span>
               </div>
-              {errorMsg && bookingState === 'error' && (
+              {errorMsg && (
                 <div className="mb-4 p-3 border border-[#FF2D20]/40 bg-[#FF2D20]/5 flex items-start gap-2">
                   <AlertCircle size={14} className="text-[#FF2D20] shrink-0 mt-0.5" />
                   <span className="text-[11px] text-[#FF2D20]">{errorMsg}</span>
@@ -359,7 +381,7 @@ export default function SeatMapPage() {
                 />
               </div>
 
-              {/* Đặt vé và tạo Order */}
+              {/* Submit booking */}
               <button
                 onClick={handleBooking}
                 disabled={!captchaToken || bookingState === 'submitting' || bookingState === 'polling'}
@@ -377,7 +399,7 @@ export default function SeatMapPage() {
         </div>
       </div>
 
-      {/* Overlay lúc Polling */}
+      {/* Polling overlay */}
       {bookingState === 'polling' && (
         <div className="fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-center">
           <ShieldCheck size={64} className="text-[#CCFF00] mb-6 animate-pulse" />

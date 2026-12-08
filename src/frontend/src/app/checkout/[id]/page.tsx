@@ -1,20 +1,21 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { Clock, ChevronLeft, AlertCircle, X, Loader2, AlertTriangle } from 'lucide-react';
+import { Clock, ChevronLeft, AlertCircle, X, Check, Loader2, AlertTriangle } from 'lucide-react';
 import { concertService } from '@/services/concertService';
 import { paymentService } from '@/services/paymentService';
 import { useAuthStore } from '@/stores/authStore';
 import type { Concert, TicketType } from '@/types';
 import { fmt } from '@/utils/format';
 
-export default function CheckoutPage() {
+function CheckoutContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const router = useRouter();
   const concertId = params.id as string;
   const ticketTypeId = searchParams.get('ticketTypeId');
-  const qty = Number(searchParams.get('qty') || 1);
+  const rawQty = Number(searchParams.get('qty') || 1);
+  const qty = Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
   const orderId = searchParams.get('orderId');
 
   const { user } = useAuthStore();
@@ -22,7 +23,7 @@ export default function CheckoutPage() {
   const [concert, setConcert] = useState<Concert | null>(null);
   const [ticketType, setTicketType] = useState<TicketType | null>(null);
   const [secs, setSecs] = useState(15 * 60);
-  const [pay, setPay] = useState<"momo" | "vnpay" | "card">("vnpay");
+  const [pay, setPay] = useState<"momo" | "vnpay">("vnpay");
   const [name, setName] = useState(user?.fullName || "");
   const [email, setEmail] = useState(user?.email || "");
   const [phone, setPhone] = useState(user?.phone || "");
@@ -50,7 +51,7 @@ export default function CheckoutPage() {
       }
     };
     fetchEvent();
-  }, [concertId, ticketTypeId]);
+  }, [concertId, ticketTypeId, router]);
 
   useEffect(() => {
     const timerId = setInterval(() => setSecs(s => Math.max(0, s - 1)), 1000);
@@ -77,14 +78,13 @@ export default function CheckoutPage() {
   const dateStr = new Date(concert.date).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
   const timeStr = new Date(concert.date).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 
-  // Handle Payment — Gọi API tạo URL thanh toán và redirect sang cổng
+  // Create gateway payment URL and redirect user
   const handlePayment = async () => {
     if (!name || !email || !agreed || !orderId) return;
     setError(null);
     setPaymentState('processing');
 
     try {
-      // Map payment method FE → Backend enum
       const methodMap: Record<string, 'VNPAY' | 'MOMO'> = {
         vnpay: 'VNPAY',
         momo: 'MOMO',
@@ -98,7 +98,6 @@ export default function CheckoutPage() {
       }
 
       const result = await paymentService.createPaymentUrl(orderId, paymentMethod, name, email, phone);
-      // Redirect trình duyệt sang cổng thanh toán (VNPay/MoMo sandbox)
       window.location.href = result.paymentUrl;
     } catch (err: any) {
       const message =
@@ -162,7 +161,6 @@ export default function CheckoutPage() {
               {[
                 { id: "momo" as const, label: "MoMo", sub: "Ví điện tử MoMo", img: "https://developers.momo.vn/v3/assets/images/MOMO-Logo-App-6262c3743a290ef02396a24ea2b66c35.png" },
                 { id: "vnpay" as const, label: "VNPAY", sub: "QR Code & Thẻ ngân hàng", img: "https://cdn.haitrieu.com/wp-content/uploads/2022/10/Icon-VNPAY-QR.png" },
-                { id: "card" as const, label: "Thẻ quốc tế", sub: "Visa, Mastercard, JCB", img: "https://images.icon-icons.com/2341/PNG/512/mastercard_payment_method_card_icon_142734.png" },
               ].map(p => (
                 <button key={p.id} onClick={() => setPay(p.id)}
                   className={`flex items-center gap-4 p-4 border-2 transition-all text-left bg-transparent ${pay === p.id ? "border-[#CCFF00]" : "border-[#333] hover:border-[#333]/80"}`}>
@@ -179,13 +177,13 @@ export default function CheckoutPage() {
 
             <button onClick={() => setAgreed(a => !a)} className="flex items-start gap-3 text-left mb-8 bg-transparent border-0 outline-none">
               <div className={`w-4 h-4 border-2 flex items-center justify-center shrink-0 mt-0.5 transition-colors ${agreed ? "border-[#CCFF00] bg-[#CCFF00]" : "border-[#333]"}`}>
-                {agreed && <X size={10} className="text-black" />}
+                {agreed && <Check size={10} className="text-black" />}
               </div>
               <span className="text-[11px] md:text-xs text-gray-400 leading-relaxed">Tôi đã đọc và đồng ý với <span className="text-[#CCFF00]">Điều khoản sử dụng</span> và <span className="text-[#CCFF00]">Chính sách hoàn tiền</span> của TicketZ.</span>
             </button>
 
             <button onClick={handlePayment}
-              disabled={!name || !email || !agreed || paymentState === 'processing' || expired}
+              disabled={!name || !email || !agreed || !orderId || paymentState === 'processing' || expired}
               className="w-full bg-[#CCFF00] text-black font-black uppercase tracking-[0.12em] py-4 hover:bg-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center gap-2">
               {paymentState === 'processing' ? (
                 <><Loader2 size={16} className="animate-spin" /> Đang chuyển hướng...</>
@@ -228,6 +226,14 @@ export default function CheckoutPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function CheckoutPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen pt-20 text-center text-gray-500">Đang tải...</div>}>
+      <CheckoutContent />
+    </Suspense>
   );
 }
 

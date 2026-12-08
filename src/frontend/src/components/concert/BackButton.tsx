@@ -2,8 +2,7 @@
 import { useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 
-// BackButton — Client Component nhỏ, chỉ cần router.back()
-// Tách riêng để không "use client" cả trang detail
+// Client component isolated for router.back()
 export default function BackButton() {
   const router = useRouter();
 

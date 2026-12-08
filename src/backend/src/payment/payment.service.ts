@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { v4 as uuidv4 } from 'uuid';
@@ -12,15 +12,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 
 import { CreatePaymentDto } from './dto/create-payment.dto';
 
-/**
- * PaymentService — Trung tâm xử lý thanh toán Phase 4
- *
- * 2 nhiệm vụ chính:
- * 1. createPaymentUrl(): Tạo link thanh toán cho FE redirect
- * 2. processWebhookSuccess(): Xử lý webhook callback khi thanh toán thành công
- *    - Dùng TypeORM Transaction + Pessimistic Write Lock
- *    - Đảm bảo Order → PAID + Tạo N Ticket xảy ra nguyên tử (cùng sống/cùng chết)
- */
+// Coordinates payment URL creation and atomic IPN webhook fulfillment
 @Injectable()
 export class PaymentService {
   constructor(
@@ -31,31 +23,24 @@ export class PaymentService {
     @InjectQueue('notification-queue') private readonly notificationQueue: Queue,
   ) { }
 
-  /**
-   * Tạo URL thanh toán cho đơn hàng
-   *
-   * Flow:
-   * 1. Tìm Order trong DB → phải tồn tại và đang PENDING
-   * 2. Lưu paymentMethod vào Order (để webhook biết route sang strategy nào)
-   * 3. Gọi strategy tương ứng tạo URL (qua Circuit Breaker)
-   *
-   * @param dto - Thông tin thanh toán (orderId, paymentMethod, guestName, guestEmail, guestPhone)
-   * @param ipAddress - IP client (VNPAY bắt buộc truyền)
-   * @returns URL thanh toán để FE redirect trình duyệt
-   */
+  // Verify order ownership, persist payment metadata, and generate a gateway URL via Circuit Breaker
   async createPaymentUrl(
     dto: CreatePaymentDto,
     ipAddress: string,
+    userId: string,
   ): Promise<string> {
     const { orderId, paymentMethod, guestName, guestEmail, guestPhone } = dto;
-    // 1. Tìm Order — phải tồn tại và đang PENDING
     const order = await this.dataSource.getRepository(Order).findOne({
       where: { id: orderId },
-      relations: { ticketType: true },
+      relations: { ticketType: true, user: true },
     });
 
     if (!order) {
       throw new NotFoundException(`Không tìm thấy đơn hàng ${orderId}`);
+    }
+
+    if (order.user?.id !== userId) {
+      throw new ForbiddenException('Bạn không có quyền thanh toán đơn hàng này');
     }
 
     if (order.status !== OrderStatus.PENDING) {
@@ -64,14 +49,12 @@ export class PaymentService {
       );
     }
 
-    // 2. Lưu phương thức thanh toán đã chọn vào Order
     order.paymentMethod = paymentMethod;
     order.guestName = guestName;
     order.guestEmail = guestEmail;
     order.guestPhone = guestPhone;
     await this.dataSource.getRepository(Order).save(order);
 
-    // 3. Lấy strategy tương ứng và tạo URL (Circuit Breaker bọc bên trong)
     const strategy = this.paymentFactory.getStrategy(paymentMethod);
     const paymentUrl = await strategy.createPaymentUrl(order, ipAddress);
 
@@ -82,29 +65,31 @@ export class PaymentService {
     return paymentUrl;
   }
 
-  /**
-   * Xử lý webhook thanh toán thành công — TRÁ I TIM CỦA PHASE 4
-   *
-   * Đây là hàm nhạy cảm nhất trong toàn bộ hệ thống vì liên quan đến TIỀN.
-   * Sử dụng TypeORM Transaction + Pessimistic Write Lock để đảm bảo:
-   * - Không có 2 webhook callback xử lý cùng 1 order đồng thời (race condition)
-   * - Order → PAID và Ticket creation phải xảy ra nguyên tử (cùng sống/cùng chết)
-   *
-   * Flow:
-   * 1. Mở transaction Postgres
-   * 2. Khóa dòng Order (pessimistic_write) → tránh 2 webhook đua nhau
-   * 3. Kiểm tra Order phải PENDING (chưa xử lý)
-   * 4. Update Order → PAID
-   * 5. Tạo N bản ghi Ticket (QR code = UUID v4)
-   * 6. Cập nhật soldQuantity trong TicketType
-   * 7. Commit transaction
-   *
-   * Nếu BẤT KỲ bước nào lỗi → Rollback TOÀN BỘ → dữ liệu an toàn
-   *
-   * @param orderId - UUID đơn hàng (từ vnp_TxnRef hoặc MoMo orderId)
-   * @param transactionId - Mã giao dịch của cổng thanh toán (để truy vết/đối soát)
-   * @returns Kết quả xử lý: SUCCESS, IGNORED (đã xử lý rồi), hoặc throw Error
-   */
+  // Return authoritative order status from DB for the owning user
+  async getOrderStatusByCode(
+    orderCode: string,
+    userId: string,
+  ): Promise<{ orderCode: string; status: OrderStatus }> {
+    const order = await this.dataSource.getRepository(Order).findOne({
+      where: { orderCode },
+      relations: { user: true },
+    });
+
+    if (!order) {
+      throw new NotFoundException(`Không tìm thấy đơn hàng ${orderCode}`);
+    }
+
+    if (order.user?.id !== userId) {
+      throw new ForbiddenException('Bạn không có quyền xem đơn hàng này');
+    }
+
+    return {
+      orderCode: order.orderCode,
+      status: order.status,
+    };
+  }
+
+  // Atomically lock the order, verify amount, mark PAID, mint QR tickets, and enqueue email
   async processWebhookSuccess(
     orderCode: string,
     transactionId?: string,
@@ -114,9 +99,11 @@ export class PaymentService {
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
+    let committedOrder: Order | null = null;
+    let committedTickets: Ticket[] = [];
+
     try {
-      // BƯỚC 1: TÌM VÀ KHÓA ORDER (TUYỆT ĐỐI KHÔNG DÙNG RELATIONS Ở ĐÂY)
-      // Việc này sinh ra câu query sạch: SELECT * FROM orders WHERE orderCode = $1 FOR UPDATE
+      // Lock order row without relations to avoid PostgreSQL outer-join FOR UPDATE errors
       const order = await queryRunner.manager.findOne(Order, {
         where: { orderCode: orderCode },
         lock: { mode: 'pessimistic_write' },
@@ -127,7 +114,6 @@ export class PaymentService {
         return { status: 'IGNORED', message: 'Order not found' };
       }
 
-      // BƯỚC 2: KIỂM TRA TRẠNG THÁI
       if (order.status !== OrderStatus.PENDING) {
         await queryRunner.rollbackTransaction();
         this.logger.warn(
@@ -136,36 +122,35 @@ export class PaymentService {
         return { status: 'IGNORED', message: 'Order already processed' };
       }
 
-      // [FIX] Lỗ hổng bảo mật Payment Amount Bypass
-      // Bắt buộc kiểm tra số tiền trả về từ Webhook CÓ KHỚP với số tiền thực tế của đơn hàng không.
-      // Nếu không kiểm tra, hacker có thể sửa giá trị vnp_Amount thành 100đ và vẫn được báo thanh toán thành công.
-      if (paidAmount !== undefined && Number(paidAmount) !== Number(order.totalAmount)) {
+      // Verify webhook amount matches order total to prevent payment bypass
+      if (
+        paidAmount === undefined ||
+        !Number.isFinite(paidAmount) ||
+        Number(paidAmount) !== Number(order.totalAmount)
+      ) {
         await queryRunner.rollbackTransaction();
         this.logger.error(
-          `[SECURITY ALERT] Sai lệch số tiền thanh toán! Đơn ${orderCode} giá ${order.totalAmount} nhưng Webhook báo đã trả ${paidAmount}. Nghi vấn Hacker can thiệp!`,
+          `Security alert: amount mismatch for order ${orderCode} (expected ${order.totalAmount}, got ${paidAmount})`,
         );
         return { status: 'IGNORED', message: 'Invalid payment amount' };
       }
 
-      // BƯỚC 2.5: LOAD DATA QUAN HỆ SAU KHI ĐÃ KHÓA THÀNH CÔNG
-      // Lúc này Order đã an toàn, ta lấy thêm TicketType và User để xài cho việc tạo vé
+      // Load relations after acquiring the row lock
       const orderWithRelations = await queryRunner.manager.findOneOrFail(Order, {
         where: { id: order.id },
         relations: { ticketType: { concert: true }, user: true },
+        withDeleted: true,
       });
 
-      // Gắn data quan hệ ngược lại vào biến order hiện tại
       order.ticketType = orderWithRelations.ticketType;
       order.user = orderWithRelations.user;
 
-      // Bước 3: Update Order → PAID + lưu mã giao dịch cổng thanh toán
       order.status = OrderStatus.PAID;
       if (transactionId) {
         order.paymentId = transactionId;
       }
       await queryRunner.manager.save(order);
 
-      // Bước 4: Tạo N bản ghi Ticket — mỗi ticket có QR code unique
       const tickets: Ticket[] = [];
       for (let i = 0; i < order.quantity; i++) {
         const ticket = new Ticket();
@@ -176,7 +161,6 @@ export class PaymentService {
       }
       await queryRunner.manager.save(tickets);
 
-      // Bước 5: Cập nhật soldQuantity trong TicketType
       await queryRunner.manager.increment(
         TicketType,
         { id: order.ticketType.id },
@@ -184,83 +168,85 @@ export class PaymentService {
         order.quantity,
       );
 
-      // Bước 6: Commit transaction — ghi vĩnh viễn xuống DB
       await queryRunner.commitTransaction();
 
+      committedOrder = order;
+      committedTickets = tickets;
+
       this.logger.info(
-        `[SUCCESS] Order ${orderCode} → PAID. Created ${order.quantity} ticket(s). Transaction: ${transactionId || 'N/A'}`,
+        `Order ${orderCode} marked PAID with ${order.quantity} ticket(s) (tx=${transactionId || 'N/A'})`,
       );
-
-      // Bước 7: Gửi thông báo chứa vé qua Notification Queue
-      const emailToSend = order.guestEmail || order.user.email;
-      if (emailToSend) {
-        // Chỉ gửi DỮ LIỆU THÔ vào queue, việc build template HTML hay text thuộc trách nhiệm của Channel (EmailChannel/SmsChannel)
-        // Đây là thiết kế chuẩn SRP (Single Responsibility Principle)
-        await this.notificationQueue.add('send-ticket', {
-          channel: 'EMAIL',
-          recipient: { 
-            email: emailToSend, 
-            phone: order.guestPhone || order.user.phone, 
-            name: order.guestName || order.user.fullName || 'Khách hàng' 
-          },
-          templateId: 'send-ticket',
-          data: {
-            orderCode: order.orderCode,
-            quantity: order.quantity,
-            guestName: order.guestName || order.user.fullName || 'Khách hàng',
-            concertName: order.ticketType.concert?.name || 'SỰ KIỆN ÂM NHẠC',
-            concertDate: order.ticketType.concert?.date,
-            venue: order.ticketType.concert?.venue || 'Đang cập nhật',
-            city: order.ticketType.concert?.city || 'Đang cập nhật',
-            ticketTypeName: order.ticketType.name,
-            ticketPrice: order.ticketType.price,
-            tickets: tickets.map(t => ({ id: t.id, qrCode: t.qrCode }))
-          },
-        }, {
-          attempts: 5,
-          backoff: { type: 'exponential', delay: 5000 },
-        });
-      }
-
-      return { status: 'SUCCESS', message: 'Order paid and tickets created' };
-
     } catch (error) {
-      await queryRunner.rollbackTransaction();
+      if (queryRunner.isTransactionActive) {
+        await queryRunner.rollbackTransaction();
+      }
 
       this.logger.error(
         { err: error },
-        `[ERROR] Failed to process webhook for order ${orderCode} — rolled back`,
+        `Failed to process webhook for order ${orderCode} — rolled back`,
       );
 
       throw error;
     } finally {
       await queryRunner.release();
     }
-  }
 
-  /**
-   * Xử lý webhook thanh toán thất bại
-   *
-   * Khi khách hàng hủy thanh toán hoặc giao dịch lỗi trên cổng,
-   * chỉ cập nhật trạng thái Order → FAILED (không động đến vé/Redis)
-   * Cronjob sẽ lo việc dọn dẹp và nhả vé nếu cần
-   *
-   * @param orderCode - Mã đơn hàng
-   */
-  async processWebhookFailure(orderCode: string): Promise<void> {
-    const order = await this.dataSource.getRepository(Order).findOne({
-      where: { orderCode },
-    });
-
-    if (!order || order.status !== OrderStatus.PENDING) {
-      return; // Đã xử lý rồi hoặc không tồn tại
+    // Enqueue email outside the DB transaction so Redis failures never fail a committed payment
+    const emailToSend = committedOrder?.guestEmail || committedOrder?.user?.email;
+    if (committedOrder && emailToSend) {
+      try {
+        await this.notificationQueue.add('send-ticket', {
+          channel: 'EMAIL',
+          recipient: {
+            email: emailToSend,
+            phone: committedOrder.guestPhone || committedOrder.user?.phone,
+            name: committedOrder.guestName || committedOrder.user?.fullName || 'Khách hàng',
+          },
+          templateId: 'send-ticket',
+          data: {
+            orderCode: committedOrder.orderCode,
+            quantity: committedOrder.quantity,
+            guestName: committedOrder.guestName || committedOrder.user?.fullName || 'Khách hàng',
+            concertName: committedOrder.ticketType.concert?.name || 'SỰ KIỆN ÂM NHẠC',
+            concertDate: committedOrder.ticketType.concert?.date,
+            venue: committedOrder.ticketType.concert?.venue || 'Đang cập nhật',
+            city: committedOrder.ticketType.concert?.city || 'Đang cập nhật',
+            ticketTypeName: committedOrder.ticketType.name,
+            ticketPrice: committedOrder.ticketType.price,
+            tickets: committedTickets.map(t => ({ id: t.id, qrCode: t.qrCode })),
+          },
+        }, {
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 5000 },
+        });
+      } catch (queueError) {
+        this.logger.error(
+          { err: queueError, orderCode },
+          `[WARN] Order ${orderCode} is PAID, but failed to enqueue ticket email notification`,
+        );
+      }
     }
 
-    order.status = OrderStatus.FAILED;
-    await this.dataSource.getRepository(Order).save(order);
+    return { status: 'SUCCESS', message: 'Order paid and tickets created' };
+  }
 
-    this.logger.warn(
-      `Order ${orderCode} marked as FAILED due to payment failure`,
-    );
+  // Transition a PENDING order to FAILED on gateway rejection without overwriting PAID orders
+  async processWebhookFailure(orderCode: string): Promise<void> {
+    const result = await this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder()
+      .update(Order)
+      .set({ status: OrderStatus.FAILED })
+      .where('orderCode = :orderCode AND status = :status', {
+        orderCode,
+        status: OrderStatus.PENDING,
+      })
+      .execute();
+
+    if (result.affected) {
+      this.logger.warn(
+        `Order ${orderCode} marked as FAILED due to payment failure`,
+      );
+    }
   }
 }

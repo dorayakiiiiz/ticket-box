@@ -1,4 +1,4 @@
-import { Controller, Post, Patch, Delete, Body, HttpCode, HttpStatus, UseGuards, Res, Req } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, HttpCode, HttpStatus, UseGuards, Res, Req } from '@nestjs/common';
 import type { Response, Request } from 'express';
 import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -6,13 +6,13 @@ import { LoginDto, SignupDto, SupabaseLoginDto, VerifyOtpDto, ForgotPasswordDto,
 import { Public } from 'src/common/guards/jwt.strategy';
 import { CaptchaGuard } from 'src/common/guards/captcha.guard';
 
-// Bật Throttler Guard cho toàn bộ AuthController
+// Apply ThrottlerGuard across all AuthController endpoints
 @UseGuards(ThrottlerGuard)
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) { }
 
-  // Giới hạn gắt gao: 5 requests / 1 phút (60000ms) để chống spam OTP rác
+  // Limit signup requests to 5 per minute to prevent OTP spam
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Public()
   @UseGuards(CaptchaGuard)
@@ -32,6 +32,7 @@ export class AuthController {
     return { user: result.user };
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
@@ -61,7 +62,7 @@ export class AuthController {
     return { message: 'Đăng xuất thành công' };
   }
 
-  // Chống Botnet spam email cấp lại mật khẩu (5 req / 1 phút)
+  // Limit password recovery requests to 5 per minute to prevent email spam
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Public()
   @UseGuards(CaptchaGuard)
@@ -72,6 +73,7 @@ export class AuthController {
     return this.authService.forgotPassword(body.email);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Public()
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
@@ -79,7 +81,15 @@ export class AuthController {
     return this.authService.resetPassword(body.email, body.code, body.newPassword);
   }
 
-  // Cập nhật thông tin cá nhân — yêu cầu JWT (không @Public)
+  // Fetch the authenticated user's profile from the database
+  @Get('me')
+  @HttpCode(HttpStatus.OK)
+  getMe(@Req() req: Request) {
+    const user = req.user as any;
+    return this.authService.getMe(user.id);
+  }
+
+  // Update full name and phone number for the authenticated user
   @Patch('profile')
   @HttpCode(HttpStatus.OK)
   updateProfile(@Req() req: Request, @Body() body: UpdateProfileDto) {
@@ -87,7 +97,7 @@ export class AuthController {
     return this.authService.updateProfile(user.id, body.fullName, body.phone);
   }
 
-  // Đổi mật khẩu — yêu cầu JWT
+  // Change password for the authenticated user
   @Patch('change-password')
   @HttpCode(HttpStatus.OK)
   changePassword(@Req() req: Request, @Body() body: ChangePasswordDto) {
@@ -95,7 +105,7 @@ export class AuthController {
     return this.authService.changePassword(user.id, body.currentPassword, body.newPassword);
   }
 
-  // Xoá tài khoản (soft delete) — yêu cầu JWT, clear cookie sau khi xoá
+  // Soft-delete the authenticated user's account and clear the session cookie
   @Delete('account')
   @HttpCode(HttpStatus.OK)
   async deleteAccount(@Req() req: Request, @Res({ passthrough: true }) res: Response) {

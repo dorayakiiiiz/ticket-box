@@ -1,11 +1,13 @@
 import apiClient from './apiClient';
 import type { Concert } from '../types';
 
-// Base URL cho server-side ISR fetch — chỉ define 1 lần ở đây
-// apiClient không support next: { revalidate } nên ISR phải dùng native fetch
-const API_URL = process.env.NEXT_PUBLIC_API_URL;
+// Base URL for server-side ISR fetches (native fetch is required for next.revalidate)
+const API_URL =
+  process.env.INTERNAL_API_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'http://localhost:8080';
 
-// ISR fetch dùng trong Server Components (page.tsx, concert/[id]/page.tsx)
+// ISR fetchers for Server Components
 export async function getAllConcerts(): Promise<Concert[]> {
   try {
     const res = await fetch(`${API_URL}/concerts`, {
@@ -36,7 +38,6 @@ export type PaginatedConcerts = {
 };
 
 export const concertService = {
-  // Real API — used by main pages
   getAll: async (): Promise<Concert[]> => {
     const res = await apiClient.get('/concerts');
     return res.data;
@@ -60,8 +61,7 @@ export const concertService = {
   },
 };
 
-// SWR fetcher cho availability endpoint — dùng apiClient (tự attach auth header)
-// Trả thẳng data để SWR cache theo URL key
+// SWR fetcher for live ticket availability
 export const availabilityFetcher = (url: string) =>
   apiClient.get(url).then((r) => r.data);
 

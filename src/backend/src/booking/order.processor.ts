@@ -33,13 +33,12 @@ export class OrderProcessor extends WorkerHost {
       `Processing order job ${job.id}: user=${userId}, ticketType=${ticketTypeId}, qty=${quantity}`,
     );
 
-    // tạo transaction đảm bảo order + tickets cùng sống hoặc cùng chết
+    // Persist pending order inside a transaction
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
     try {
-      // tạo Order mới (status PENDING)
       const order = new Order();
       order.user = { id: userId } as any;
       order.concert = { id: eventId } as any;
@@ -52,10 +51,9 @@ export class OrderProcessor extends WorkerHost {
 
       const savedOrder = await queryRunner.manager.save(order);
 
-      // commit transaction
       await queryRunner.commitTransaction();
 
-      // lưu orderId vào Redis để FE polling lấy kết quả
+      // Store orderId in Redis for frontend polling
       await this.redisService.setJobResult(idempotencyKey, savedOrder.id);
 
       this.logger.info(
@@ -65,7 +63,6 @@ export class OrderProcessor extends WorkerHost {
       return { orderId: savedOrder.id };
 
     } catch (err) {
-      // Rollback Postgres transaction
       await queryRunner.rollbackTransaction();
 
       this.logger.error(
@@ -73,16 +70,13 @@ export class OrderProcessor extends WorkerHost {
         `Order job ${job.id} failed — rolling back Redis booking`,
       );
 
-      // chỉ trả vé về redis khi đã hết số lần retry (chắc chắn fail)
-      if (job.opts.attempts && job.attemptsMade >= job.opts.attempts) {
-        // compensating transaction: trả lại vé vào redis
+      // In BullMQ v5 attemptsMade is 0-indexed inside process(), so check + 1 on final failure
+      const maxAttempts = job.opts.attempts ?? 1;
+      if (job.attemptsMade + 1 >= maxAttempts) {
         await this.redisService.rollbackBooking(ticketTypeId, userId, quantity);
-
-        // set kết quả là FAILED để FE ngừng polling
         await this.redisService.setJobResult(idempotencyKey, 'FAILED');
       }
 
-      // ném lỗi để BullMQ xử lý retry
       throw err;
     } finally {
       await queryRunner.release();

@@ -16,26 +16,24 @@ export class TicketController {
     return this.ticketService.getMyTickets(userId);
   }
 
-  /// Sync ticket về điện thoại (dùng 1 lần sáng)
+  // Download concert tickets for mobile offline pre-sync
   @Roles(UserRole.ORGANIZER, UserRole.STAFF)
   @Get('/sync/:concertId')
   findTicketsByConcert(@Param('concertId') id: string) {
     return this.ticketService.findTicketByConcertId(id);
   }
 
-
-
-  /// Quét vé (Online-First) - Nhận ticketId thay vì qrCode
+  // Online-first gate scan by ticket UUID
   @Roles(UserRole.ORGANIZER, UserRole.STAFF)
   @Post('/scan')
   async scanTicketNew(@Body() body: { ticketId: string; concertId: string; scannedAt: string }) {
     if (!body.ticketId) {
       throw new BadRequestException('Ticket ID không hợp lệ');
     }
-    return this.ticketService.scanTicketById(body.ticketId, body.scannedAt);
+    return this.ticketService.scanTicketById(body.ticketId, body.scannedAt, body.concertId);
   }
 
-  ///Đồng bộ hàng loạt từ sync_queue
+  // Batch-sync offline check-ins from mobile pending queue
   @Roles(UserRole.ORGANIZER, UserRole.STAFF)
   @Post('/sync/batch')
   async batchSync(@Body() body: { queue: any[]; syncedAt: string }) {
@@ -47,7 +45,7 @@ export class TicketController {
     return result;
   }
 
-  /// Kéo các thay đổi từ Server 
+  // Delta-sync ticket status changes since the client's last sync timestamp
   @Roles(UserRole.ORGANIZER, UserRole.STAFF)
   @Get('/changes')
   async getChangesSince(

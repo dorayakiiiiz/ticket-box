@@ -3,7 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import Redis from 'ioredis';
 import { APP_GUARD } from '@nestjs/core';
@@ -32,32 +32,29 @@ import { RolesGuard } from './common/guards/roles.guard';
 
 @Module({
   imports: [
-    // Pino logger — pino-pretty ở dev cho dễ đọc, JSON thuần ở production
+    // Configure Pino logger with pretty output in dev and raw JSON in production
     LoggerModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: (config: ConfigService) => {
         const isDev = config.get<string>('NODE_ENV') !== 'production';
         return {
           pinoHttp: {
-            // Mức log tối thiểu: debug ở dev, info ở production
             level: isDev ? 'debug' : 'info',
             transport: isDev
               ? {
                 target: 'pino-pretty',
                 options: {
                   colorize: true,
-                  singleLine: true,        // mỗi log 1 dòng, dễ đọc hơn
-                  translateTime: 'HH:MM:ss', // giờ local thay vì epoch
-                  ignore: 'pid,hostname',  // bỏ bớt trường ít dùng
+                  singleLine: true,
+                  translateTime: 'HH:MM:ss',
+                  ignore: 'pid,hostname',
                 },
               }
-              : undefined, // production — JSON thuần để đẩy vào Datadog/Loki
-            // Ghi đè serializer mặc định để request log gọn hơn
+              : undefined,
             serializers: {
               req: (req) => ({ method: req.method, url: req.url }),
               res: (res) => ({ statusCode: res.statusCode }),
             },
-            // Không log route health check để giảm noise
             autoLogging: {
               ignore: (req) => req.url === '/health',
             },
@@ -76,7 +73,7 @@ import { RolesGuard } from './common/guards/roles.guard';
         type: 'postgres',
         url: configService.get<string>('DATABASE_URL'),
         entities: [User, Otp, Concert, TicketType, Order, Ticket, Guest],
-        synchronize: true, // Use only for dev/prototype
+        synchronize: configService.get<string>('NODE_ENV') !== 'production',
       }),
       inject: [ConfigService],
     }),
@@ -88,21 +85,25 @@ import { RolesGuard } from './common/guards/roles.guard';
         options: {
           password: configService.get<string>('REDIS_PASSWORD'),
           lazyConnect: false,
-          maxRetriesPerRequest: null, // [FIXED] Bắt buộc là null cho BullMQ
+          maxRetriesPerRequest: null,
           enableReadyCheck: true,
         },
       }),
       inject: [ConfigService],
     }),
     BullModule.forRootAsync({
-      imports: [ConfigModule, RedisModule],
-      useFactory: (configService: ConfigService, redisClient: Redis) => ({
-        connection: redisClient as any,
+      imports: [ConfigModule],
+      useFactory: (configService: ConfigService) => ({
+        connection: {
+          host: configService.get<string>('REDIS_HOST'),
+          port: configService.get<number>('REDIS_PORT'),
+          password: configService.get<string>('REDIS_PASSWORD'),
+          maxRetriesPerRequest: null,
+        },
       }),
-      inject: [ConfigService, getRedisConnectionToken('default')],
+      inject: [ConfigService],
     }),
-    // Rate limiting toàn cục
-    // Dùng redis để đồng bộ rate limit trên toàn bộ các server
+    // Redis-backed global rate limiter shared across instances
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule, RedisModule],
       inject: [ConfigService, getRedisConnectionToken('default')],
@@ -130,8 +131,9 @@ import { RolesGuard } from './common/guards/roles.guard';
   controllers: [AppController],
   providers: [
     AppService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
-    { provide: APP_GUARD, useClass: RolesGuard }
+    { provide: APP_GUARD, useClass: RolesGuard },
   ],
 })
 export class AppModule { }

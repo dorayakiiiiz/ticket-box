@@ -10,33 +10,34 @@ export class CaptchaGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
 
-    // frontend có thể gửi token qua body hoặc header
-    const token = request.body['cf-turnstile-response'] || request.headers['x-turnstile-token'];
+    // Accept Turnstile token from either request body or custom header
+    const token = request.body?.['cf-turnstile-response'] || request.headers['x-turnstile-token'];
 
     if (!token) {
       throw new ForbiddenException('Thiếu mã xác thực Captcha. Vui lòng xác minh bạn không phải là Bot.');
     }
 
-    const secretKey = this.configService.get<string>('TURNSTILE_SECRET_KEY') || '1x0000000000000000000000000000000AA';
+    const secretKey = this.configService.getOrThrow<string>('TURNSTILE_SECRET_KEY');
 
     try {
       const formData = new URLSearchParams();
       formData.append('secret', secretKey);
       formData.append('response', token);
 
-      // gọi sang Cloudflare để verify token
+      // Verify Turnstile token with Cloudflare using a 5s timeout
       const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
         method: 'POST',
         body: formData,
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
+        signal: AbortSignal.timeout(5000),
       });
 
       const data = await res.json();
 
       if (data.success) {
-        return true; // Pass
+        return true;
       } else {
         this.logger.warn(`Captcha verification failed: ${JSON.stringify(data['error-codes'])}`);
         throw new ForbiddenException('Xác thực Captcha thất bại. Vui lòng thử lại.');

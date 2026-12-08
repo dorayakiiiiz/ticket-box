@@ -52,6 +52,7 @@ export class TicketService {
         ticketType: true,
         tickets: true,
       },
+      withDeleted: true,
       order: {
         createdAt: 'DESC',
       },
@@ -66,27 +67,27 @@ export class TicketService {
         totalAmount: order.totalAmount,
         quantity: order.quantity,
         concert: {
-          id: concert.id,
-          name: concert.name,
-          date: concert.date,
-          city: concert.city,
-          venue: concert.venue,
+          id: concert?.id ?? '',
+          name: concert?.name ?? 'Sự kiện đã lưu trữ',
+          date: concert?.date ?? order.createdAt,
+          city: concert?.city ?? '',
+          venue: concert?.venue ?? '',
         },
         ticketType: {
-          name: order.ticketType.name,
-          price: order.ticketType.price,
+          name: order.ticketType?.name ?? 'Standard',
+          price: order.ticketType?.price ?? 0,
         },
         tickets: order.tickets.map((t) => ({
           id: t.id,
           qrCode: t.qrCode,
           status: t.status,
-          updatedAt: t.updatedAt, 
+          updatedAt: t.updatedAt,
         })),
       };
     });
   }
 
-  async scanTicket(qrCode: string) {
+  async scanTicket(qrCode: string, concertId?: string) {
     const ticket = await this.ticketRepo.findOne({
       where: { qrCode },
       relations: {
@@ -101,14 +102,30 @@ export class TicketService {
       throw new NotFoundException('Không tìm thấy vé hợp lệ với mã QR này.');
     }
 
-    if (ticket.status === TicketStatus.USED) {
+    if (concertId && ticket.order?.concert?.id !== concertId) {
+      throw new BadRequestException('Vé này không thuộc sự kiện đang soát vé.');
+    }
+
+    if (ticket.status === TicketStatus.REVOKED) {
+      throw new BadRequestException('Vé này đã bị thu hồi và không còn hiệu lực.');
+    }
+
+    if (ticket.status !== TicketStatus.VALID) {
       throw new BadRequestException('Vé này đã được sử dụng trước đó.');
     }
 
-    // Cập nhật trạng thái vé thành đã sử dụng
-    ticket.status = TicketStatus.USED;
-    ticket.updatedAt = new Date(); 
-    await this.ticketRepo.save(ticket);
+    // Atomically mark VALID ticket as USED to prevent concurrent double check-in
+    const now = new Date();
+    const result = await this.ticketRepo
+      .createQueryBuilder()
+      .update(Ticket)
+      .set({ status: TicketStatus.USED, updatedAt: now })
+      .where('id = :id AND status = :status', { id: ticket.id, status: TicketStatus.VALID })
+      .execute();
+
+    if (!result.affected) {
+      throw new BadRequestException('Vé này đã được sử dụng trước đó.');
+    }
 
     return {
       message: 'Quét vé thành công! Vé hợp lệ.',
@@ -116,13 +133,13 @@ export class TicketService {
         id: ticket.id,
         concertName: ticket.order.concert.name,
         ticketType: ticket.order.ticketType.name,
-        usedAt: new Date(),
-        updatedAt: ticket.updatedAt, 
+        usedAt: now,
+        updatedAt: now,
       },
     };
   }
 
-  async scanTicketById(ticketId: string, scannedAt: string) {
+  async scanTicketById(ticketId: string, scannedAt: string, concertId?: string) {
     const ticket = await this.ticketRepo.findOne({
       where: { id: ticketId },
       relations: {
@@ -137,29 +154,42 @@ export class TicketService {
       throw new NotFoundException('Không tìm thấy vé hợp lệ.');
     }
 
-    if (ticket.status === TicketStatus.USED) {
+    if (concertId && ticket.order?.concert?.id !== concertId) {
+      throw new BadRequestException('Vé này không thuộc sự kiện đang soát vé.');
+    }
+
+    if (ticket.status === TicketStatus.REVOKED) {
+      throw new BadRequestException('Vé này đã bị thu hồi và không còn hiệu lực.');
+    }
+
+    if (ticket.status !== TicketStatus.VALID) {
       throw new BadRequestException('Vé này đã được sử dụng trước đó.');
     }
 
-    // Cập nhật trạng thái
-    ticket.status = TicketStatus.USED;
-    ticket.updatedAt = new Date(); 
-    await this.ticketRepo.save(ticket);
+    // Atomically mark VALID ticket as USED to prevent concurrent double check-in
+    const now = new Date();
+    const result = await this.ticketRepo
+      .createQueryBuilder()
+      .update(Ticket)
+      .set({ status: TicketStatus.USED, updatedAt: now })
+      .where('id = :id AND status = :status', { id: ticket.id, status: TicketStatus.VALID })
+      .execute();
+
+    if (!result.affected) {
+      throw new BadRequestException('Vé này đã được sử dụng trước đó.');
+    }
 
     return {
       success: true,
       message: 'Quét vé thành công!',
-      checkedInAt: scannedAt || new Date().toISOString(),
+      checkedInAt: scannedAt || now.toISOString(),
       ticketId: ticket.id,
-      updatedAt: ticket.updatedAt, 
+      updatedAt: now,
     };
   }
 
-  /**
-   * Đồng bộ hàng loạt từ sync_queue - Đưa vào Queue xử lý bất đồng bộ
-   */
+  // Enqueue offline check-in batch for asynchronous processing
   async batchSync(items: any[]) {
-    // Đưa vào Queue thay vì xử lý trực tiếp
     const job = await this.syncQueue.add('process-batch-sync', {
       items,
       syncedAt: new Date().toISOString(),
@@ -173,16 +203,8 @@ export class TicketService {
     };
   }
 
-  /**
-   * Kéo các thay đổi từ Server (từ lần sync cuối)
-   */
+  // Return tickets updated after the given timestamp for delta sync
   async getChangesSince(concertId: string, since: Date) {
-    console.log('[getChangesSince]', {
-      concertId,
-      since: since.toISOString(), 
-    });
-
-    // Lấy tất cả vé của concert đã được update sau thời điểm since
     const tickets = await this.ticketRepo
       .createQueryBuilder('ticket')
       .innerJoin('ticket.order', 'order')
@@ -192,20 +214,16 @@ export class TicketService {
       .andWhere('ticket.updatedAt > :since', { since })
       .getMany();
 
-    console.log(`Found ${tickets.length} tickets updated since ${since.toISOString()}`);
-
     return tickets.map(ticket => ({
       id: ticket.id,
       qrCode: ticket.qrCode,
       status: ticket.status,
-      checkedInAt: ticket.updatedAt, 
-      updatedAt: ticket.updatedAt, 
+      checkedInAt: ticket.updatedAt,
+      updatedAt: ticket.updatedAt,
     }));
   }
 
-  /**
-   * Cập nhật ticket - Set thủ công updatedAt
-   */
+  // Update ticket status and refresh updatedAt for delta sync
   async updateTicket(ticketId: string, data: any) {
     const ticket = await this.ticketRepo.findOne({
       where: { id: ticketId },
@@ -215,13 +233,11 @@ export class TicketService {
       throw new NotFoundException('Không tìm thấy vé');
     }
 
-    // Cập nhật các field
     if (data.status !== undefined) {
       ticket.status = data.status;
     }
-    // Các field khác...
 
-    ticket.updatedAt = new Date(); 
+    ticket.updatedAt = new Date();
     await this.ticketRepo.save(ticket);
 
     return {

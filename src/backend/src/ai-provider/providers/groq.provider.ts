@@ -5,7 +5,7 @@ import { AiProviderService } from '../ai-provider.interface';
 
 @Injectable()
 export class GroqProvider implements AiProviderService {
-  // Llama 3 70B — nhanh, chất lượng tốt, free tier rộng rãi
+  // Use Llama 3.3 70B on Groq
   private readonly model = 'llama-3.3-70b-versatile';
 
   constructor(private readonly configService: ConfigService) {}

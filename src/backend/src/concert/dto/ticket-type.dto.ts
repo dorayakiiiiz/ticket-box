@@ -42,7 +42,7 @@ export class UpdateTicketTypeDto {
   @IsOptional()
   price?: number;
 
-  // Nếu giảm xuống dưới soldQuantity → 400 Bad Request (kiểm tra trong Service)
+  // Service rejects reducing totalQuantity below sold + pending count
   @IsInt()
   @Min(1)
   @IsOptional()
@@ -59,5 +59,5 @@ export class UpdateTicketTypeDto {
   @IsOptional()
   colorCode?: string;
 
-  // soldQuantity KHÔNG có ở đây — chỉ booking flow được chạm vào
+  // soldQuantity is intentionally excluded and managed only by booking/payment flows
 }

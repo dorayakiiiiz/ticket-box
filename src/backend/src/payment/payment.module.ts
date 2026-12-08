@@ -11,17 +11,7 @@ import { TicketType } from '../entities/ticket-type.entity';
 
 import { NotificationModule } from '../notification/notification.module';
 
-/**
- * PaymentModule — Module thanh toán Phase 4
- *
- * Wiring toàn bộ DI cho luồng thanh toán:
- * - PaymentController: 3 endpoints (create-url, vnpay-ipn, momo-ipn)
- * - PaymentService: business logic tạo URL + xử lý webhook
- * - PaymentFactory: Factory Pattern chọn strategy theo PaymentMethod
- * - VnPayStrategy + MomoStrategy: Strategy Pattern + Circuit Breaker
- *
- * TypeORM entities: Order (update status), Ticket (tạo vé), TicketType (update soldQuantity)
- */
+// Payment module wiring controller, factory, and gateway strategies
 @Module({
   imports: [
     TypeOrmModule.forFeature([Order, Ticket, TicketType]),

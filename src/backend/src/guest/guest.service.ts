@@ -4,6 +4,7 @@ import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
+import * as crypto from 'crypto';
 import csv from 'csv-parser';
 import { Readable } from 'stream';
 import { Concert } from '../entities/concert.entity';
@@ -24,7 +25,7 @@ export class GuestService {
     @InjectRepository(Ticket)  private readonly ticketRepo:  Repository<Ticket>,
     @InjectRepository(User)    private readonly userRepo:    Repository<User>,
     @InjectRepository(Guest)   private readonly guestRepo:   Repository<Guest>,
-    @InjectQueue('ticketbox.sync-checkins')
+    @InjectQueue('ticketbox.sync-guest-checkins')
     private readonly syncQueue: Queue,
   ) {}
 
@@ -151,146 +152,97 @@ export class GuestService {
     const concert = await this.concertRepo.findOne({ where: { id: concertId } });
     if (!concert) throw new NotFoundException('Không tìm thấy sự kiện');
 
-    return new Promise((resolve, reject) => {
-      const batchData: Partial<Guest>[] = [];
-      const BATCH_SIZE = 500;
-      let successCount = 0;
-      let errorCount = 0;
-      let totalRows = 0;
-      let isProcessing = false;
-      let isEnded = false;
+    const batchData: Partial<Guest>[] = [];
+    const BATCH_SIZE = 500;
+    let successCount = 0;
+    let errorCount = 0;
+    let totalRows = 0;
 
-      const stream = Readable.from(fileBuffer.toString());
-
-      stream
-        .pipe(csv({}))
-        .on('data', async (row) => {
-          stream.pause();
-          isProcessing = true;
-
+    const flushBatch = async (rows: Partial<Guest>[]) => {
+      if (rows.length === 0) return;
+      try {
+        await this.guestRepo
+          .createQueryBuilder()
+          .insert()
+          .into(Guest)
+          .values(rows)
+          .orUpdate(['fullName', 'email', 'phone', 'updatedAt'], ['guestCode'])
+          .setParameter('updatedAt', new Date())
+          .execute();
+        successCount += rows.length;
+        this.logger.debug({ count: rows.length }, 'Batch inserted');
+      } catch (err) {
+        this.logger.error({ err }, 'Batch insert failed, falling back to single insert');
+        for (const g of rows) {
           try {
-            totalRows++;
-
-            const fullName = row.fullName || row.name || row['Họ và tên'] || row['Họ tên'];
-            const email = row.email || row['Email'];
-            const phone = row.phone || row['Số điện thoại'] || row['SĐT'] || row['Phone'];
-
-            if (!fullName || !fullName.trim()) {
-              errorCount++;
-              stream.resume();
-              return;
-            }
-
-            const guestCode = this.generateGuestCode();
-
-            const guest: Partial<Guest> = {
-              fullName: fullName.trim(),
-              guestCode,
-              concert,
-              isCheckedIn: false,
-              createdAt: new Date(), 
-              updatedAt: new Date(), 
-            };
-
-            if (email && email.trim()) guest.email = email.trim();
-            if (phone && phone.trim()) guest.phone = phone.trim();
-
-            batchData.push(guest);
-
-            if (batchData.length >= BATCH_SIZE) {
-              const dataToInsert = [...batchData];
-              batchData.length = 0;
-
-              try {
-                
-                await this.guestRepo
-                  .createQueryBuilder()
-                  .insert()
-                  .into(Guest)
-                  .values(dataToInsert)
-                  .orUpdate(
-                    ['fullName', 'email', 'phone', 'updatedAt'],
-                    ['guestCode']
-                  )
-                  .setParameter('updatedAt', new Date()) 
-                  .execute();
-                successCount += dataToInsert.length;
-                this.logger.debug({ count: dataToInsert.length }, 'Batch inserted');
-              } catch (err) {
-                this.logger.error({ err }, 'Batch insert failed, falling back to single insert');
-                for (const g of dataToInsert) {
-                  try {
-                    g.updatedAt = new Date(); 
-                    await this.guestRepo.save(g);
-                    successCount++;
-                  } catch (e) {
-                    this.logger.error({ err: e, guest: g }, 'Single insert failed');
-                    errorCount++;
-                  }
-                }
-              }
-            }
-
-            isProcessing = false;
-            stream.resume();
-
-          } catch (err) {
-            this.logger.error({ err, row }, 'Error parsing CSV row');
+            g.updatedAt = new Date();
+            await this.guestRepo.save(g);
+            successCount++;
+          } catch (e) {
+            this.logger.error({ err: e, guest: g }, 'Single insert failed');
             errorCount++;
-            isProcessing = false;
-            stream.resume();
           }
-        })
-        .on('end', async () => {
-          isEnded = true;
+        }
+      }
+    };
 
-          if (batchData.length > 0) {
-            try {
-            
-              await this.guestRepo
-                .createQueryBuilder()
-                .insert()
-                .into(Guest)
-                .values(batchData)
-                .orUpdate(
-                  ['fullName', 'email', 'phone', 'updatedAt'],
-                  ['guestCode']
-                )
-                .setParameter('updatedAt', new Date())
-                .execute();
-              successCount += batchData.length;
-              this.logger.debug({ count: batchData.length }, 'Final batch inserted');
-            } catch (err) {
-              this.logger.error({ err }, 'Final batch insert failed, falling back to single insert');
-              for (const g of batchData) {
-                try {
-                  g.updatedAt = new Date(); 
-                  await this.guestRepo.save(g);
-                  successCount++;
-                } catch (e) {
-                  this.logger.error({ err: e, guest: g }, 'Single insert failed');
-                  errorCount++;
-                }
-              }
-            }
+    try {
+      // Consume parser stream with for-await to enforce backpressure until all batches flush
+      const parserStream = Readable.from(fileBuffer.toString('utf8')).pipe(csv({}));
+      for await (const row of parserStream) {
+        totalRows++;
+        try {
+          const fullName = row.fullName || row.name || row['Họ và tên'] || row['Họ tên'];
+          const email = row.email || row['Email'];
+          const phone = row.phone || row['Số điện thoại'] || row['SĐT'] || row['Phone'];
+
+          if (!fullName || !String(fullName).trim()) {
+            errorCount++;
+            continue;
           }
 
-          this.logger.info({ successCount, errorCount, totalRows }, ' CSV import complete');
+          const guest: Partial<Guest> = {
+            fullName: String(fullName).trim(),
+            guestCode: this.generateGuestCode(),
+            concert,
+            isCheckedIn: false,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          };
 
-          resolve({
-            message: 'Import CSV thành công',
-            stats: {
-              imported: successCount,
-              failed: errorCount,
-              total: totalRows,
-            },
-          });
-        })
-        .on('error', (error) => {
-          this.logger.error({ error }, 'CSV stream error');
-          reject(new BadRequestException(`Lỗi đọc CSV: ${error.message}`));
-        });
-    });
+          if (email && String(email).trim()) guest.email = String(email).trim();
+          if (phone && String(phone).trim()) guest.phone = String(phone).trim();
+
+          batchData.push(guest);
+
+          if (batchData.length >= BATCH_SIZE) {
+            const toInsert = batchData.splice(0, batchData.length);
+            await flushBatch(toInsert);
+          }
+        } catch (err) {
+          this.logger.error({ err, row }, 'Error parsing CSV row');
+          errorCount++;
+        }
+      }
+
+      if (batchData.length > 0) {
+        await flushBatch(batchData.splice(0, batchData.length));
+      }
+
+      this.logger.info({ successCount, errorCount, totalRows }, 'CSV import complete');
+
+      return {
+        message: 'Import CSV thành công',
+        stats: {
+          imported: successCount,
+          failed: errorCount,
+          total: totalRows,
+        },
+      };
+    } catch (error: any) {
+      this.logger.error({ error }, 'CSV stream error');
+      throw new BadRequestException(`Lỗi đọc CSV: ${error?.message || 'Unknown error'}`);
+    }
   }
 
   async findGuestsByConcert(concertId: string) {
@@ -315,32 +267,45 @@ export class GuestService {
     }));
   }
 
-  async scanGuestById(guestId: string, scannedAt: string) {
+  async scanGuestById(guestId: string, scannedAt: string, concertId?: string) {
     const guest = await this.guestRepo.findOne({
       where: { id: guestId },
+      relations: { concert: true },
     });
 
     if (!guest) {
       throw new NotFoundException('Không tìm thấy khách mời hợp lệ.');
     }
 
+    if (concertId && guest.concert?.id !== concertId) {
+      throw new BadRequestException('Khách mời này không thuộc sự kiện đang soát vé.');
+    }
+
     if (guest.isCheckedIn) {
       throw new BadRequestException('Khách mời này đã check-in trước đó.');
     }
 
-    guest.isCheckedIn = true;
-    guest.updatedAt = new Date(); 
-    await this.guestRepo.save(guest);
-    
+    // Atomically mark guest as checked in to prevent concurrent double scans
+    const now = new Date();
+    const result = await this.guestRepo
+      .createQueryBuilder()
+      .update(Guest)
+      .set({ isCheckedIn: true, updatedAt: now })
+      .where('id = :id AND isCheckedIn = :checked', { id: guest.id, checked: false })
+      .execute();
+
+    if (!result.affected) {
+      throw new BadRequestException('Khách mời này đã check-in trước đó.');
+    }
 
     return {
       success: true,
       message: 'Check-in thành công!',
-      checkedInAt: scannedAt || new Date().toISOString(),
+      checkedInAt: scannedAt || now.toISOString(),
       guestId: guest.id,
       guestCode: guest.guestCode,
       fullName: guest.fullName,
-      updatedAt: guest.updatedAt,
+      updatedAt: now,
     };
   }
 
@@ -385,7 +350,8 @@ export class GuestService {
   }
 
   private generateGuestCode(): string {
-    const randomHex = Math.random().toString(16).substring(2, 8).toUpperCase();
+    // 48-bit cryptographic random hex to avoid collisions at scale
+    const randomHex = crypto.randomBytes(6).toString('hex').toUpperCase();
     return `VIP-${randomHex}`;
   }
 }

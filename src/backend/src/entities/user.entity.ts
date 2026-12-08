@@ -30,7 +30,7 @@ export class User {
   @Column({ default: false })
   isVerified: boolean;
 
-  // Soft delete — tài khoản bị vô hiệu hoá nhưng giữ lại lịch sử
+  // Soft delete preserves order history while deactivating the account
   @DeleteDateColumn()
   deletedAt?: Date;
 

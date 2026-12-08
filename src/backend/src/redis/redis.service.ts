@@ -7,9 +7,8 @@ import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 
 @Injectable()
 export class RedisService implements OnModuleInit {
-  // SHA hash của Lua script, dùng EVALSHA thay vì EVAL để tiết kiệm bandwidth
+  // Store Lua script SHA1 for EVALSHA and raw content as NOSCRIPT fallback
   private bookTicketScriptSha: string;
-  // lưu nội dung script để fallback khi bị lỗi NOSCRIPT
   private bookTicketScriptContent: string;
 
   constructor(
@@ -18,8 +17,7 @@ export class RedisService implements OnModuleInit {
     @InjectRedis() private readonly redis: Redis,
   ) { }
 
-  // khi app khởi động, load Lua script vào bộ nhớ redis
-  // redis trả về SHA1 hash, sau đó dùng EVALSHA (nhanh hơn EVAL)
+  // Preload Lua booking script into Redis on module startup
   async onModuleInit() {
     try {
       const scriptPath = path.join(__dirname, 'lua', 'book-ticket.lua');
@@ -61,7 +59,7 @@ export class RedisService implements OnModuleInit {
           quantity, maxPerUser,
         ) as string;
 
-        // Cố gắng re-load script vào cache Redis cho các lần sau
+        // Reload script SHA into Redis cache after fallback EVAL
         this.bookTicketScriptSha = await this.redis.script('LOAD', this.bookTicketScriptContent) as string;
         return result;
       }
@@ -69,7 +67,7 @@ export class RedisService implements OnModuleInit {
     }
   }
 
-  // Idempotency: Chặn double-click
+  // Prevent duplicate submissions using atomic SET NX with 1h TTL
   async checkIdempotency(key: string): Promise<boolean> {
     const result = await this.redis.set(
       `idempotency:${key}`,
@@ -88,7 +86,12 @@ export class RedisService implements OnModuleInit {
     return this.redis.get(`job_result:${idempotencyKey}`);
   }
 
-  // Hoàn vé khi Worker lỗi 
+  // Seed ticket stock only if missing to preserve live counters
+  async seedTicketAvailabilityIfMissing(ticketTypeId: string, available: number): Promise<void> {
+    await this.redis.set(`ticket_type:${ticketTypeId}:available`, available, 'NX');
+  }
+
+  // Atomically restore inventory if key exists and clamp user held count >= 0
   async rollbackBooking(
     ticketTypeId: string,
     userId: string,
@@ -97,19 +100,26 @@ export class RedisService implements OnModuleInit {
     const ticketKey = `ticket_type:${ticketTypeId}:available`;
     const userLimitKey = `user:${userId}:ticket_type:${ticketTypeId}:tickets_held`;
 
-    // gộp 2 lệnh thành 1 round-trip network
-    const pipeline = this.redis.pipeline();
-    pipeline.incrby(ticketKey, quantity);   // Cộng lại vé
-    pipeline.decrby(userLimitKey, quantity); // Giảm counter user
-    await pipeline.exec();
+    const rollbackLua = `
+      local qty = tonumber(ARGV[1])
+      if redis.call('EXISTS', KEYS[1]) == 1 then
+        redis.call('INCRBY', KEYS[1], qty)
+      end
+      local held = tonumber(redis.call('GET', KEYS[2]) or '0')
+      local nextHeld = held - qty
+      if nextHeld < 0 then nextHeld = 0 end
+      redis.call('SET', KEYS[2], nextHeld)
+      return nextHeld
+    `;
+
+    await this.redis.eval(rollbackLua, 2, ticketKey, userLimitKey, quantity);
 
     this.logger.warn(
       `Rollback booking: returned ${quantity} ticket(s) for ticketType=${ticketTypeId}, user=${userId}`,
     );
   }
 
-  // Tạo Distributed Lock (Khóa phân tán) bằng Redis SET NX
-  // Dùng để ngăn chặn nhiều server cùng chạy 1 cronjob (tránh Race Condition)
+  // Acquire a distributed cron lock via Redis SET NX
   async acquireLock(key: string, ttlSeconds: number): Promise<boolean> {
     const result = await this.redis.set(key, 'locked', 'EX', ttlSeconds, 'NX');
     return result === 'OK';

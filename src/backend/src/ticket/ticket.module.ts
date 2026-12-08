@@ -13,14 +13,14 @@ import { SyncCheckinProcessor } from './sync.processor';
   imports: [
     TypeOrmModule.forFeature([Order, Ticket, Concert]),
     AuthModule,
-    //Đăng ký queue cho sync check-in
+    // Register queue for offline ticket check-in batch sync
     BullModule.registerQueue({
       name: 'ticketbox.sync-checkins',  // Tên queue
       defaultJobOptions: {
         attempts: 3,           // Thử lại 3 lần nếu fail
         backoff: 5000,        // Chờ 5 giây rồi thử lại
         removeOnComplete: true,
-        removeOnFail: false,
+        removeOnFail: { count: 200 },
       },
     }),
   ],

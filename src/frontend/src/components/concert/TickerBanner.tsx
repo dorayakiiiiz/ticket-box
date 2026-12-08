@@ -2,8 +2,7 @@
 import type { Concert } from '../../types';
 import { formatConcertDate } from '../../services/concertService';
 
-// Ticker banner chạy ngang — cần "use client" vì dùng CSS animation
-// Nhận concerts qua prop từ Server Component (page.tsx) — không tự fetch
+// Animated horizontal marquee receiving concerts from Server Component
 export default function TickerBanner({ concerts }: { concerts: Concert[] }) {
   if (concerts.length === 0) return null;
 

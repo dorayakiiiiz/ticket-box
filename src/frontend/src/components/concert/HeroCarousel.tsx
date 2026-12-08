@@ -12,22 +12,28 @@ import { getMinPrice } from "../../services/concertService";
 import { fmt } from "../../utils/format";
 import type { Concert } from "../../types";
 
-// HeroCarousel — auto-sliding hero với fade transition
-// Nhận concerts qua prop từ Server Component (page.tsx)
-// Không tự fetch API, giúp tránh gọi thêm request từ phía client
+// Auto-sliding hero carousel receiving concerts from Server Component
 export default function HeroCarousel({ concerts }: { concerts: Concert[] }) {
-  const [slides] = [concerts.slice(0, 4)];
+  const slides = concerts.slice(0, 4);
   const [cur, setCur] = useState(0);
   const [fading, setFading] = useState(false);
   const timer = useRef<NodeJS.Timeout | null>(null);
+  const fadeTimer = useRef<NodeJS.Timeout | null>(null);
   const D = { fontFamily: "'Barlow Condensed', sans-serif" };
 
   const go = useCallback((next: number) => {
+    if (fadeTimer.current) clearTimeout(fadeTimer.current);
     setFading(true);
-    setTimeout(() => {
+    fadeTimer.current = setTimeout(() => {
       setCur(next);
       setFading(false);
     }, 280);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (fadeTimer.current) clearTimeout(fadeTimer.current);
+    };
   }, []);
 
   useEffect(() => {

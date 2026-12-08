@@ -8,7 +8,8 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
 
   const isBooking = pathname.startsWith('/booking');
   const isTicket = pathname.startsWith('/ticket');
-  const isAdmin = pathname.startsWith('/admin'); // admin dùng layout riêng có sidebar
+  // Admin routes use their own sidebar layout
+  const isAdmin = pathname.startsWith('/admin');
   const isAccountSetting = pathname.startsWith('/account-settings');
   const isConcertDetail = pathname.startsWith('/concert/');
   const hideFooter = isBooking || isTicket || isAdmin || isConcertDetail || isAccountSetting;

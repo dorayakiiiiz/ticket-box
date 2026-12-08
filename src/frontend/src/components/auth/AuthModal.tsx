@@ -4,7 +4,7 @@ import { X, User, Mail, EyeOff, Eye, Loader2, Sparkles } from 'lucide-react';
 import { authService } from '../../services/authService';
 import { useAuthStore } from '../../stores/authStore';
 import { createClient } from '@supabase/supabase-js';
-import { Turnstile } from '@marsidev/react-turnstile';
+import { Turnstile, type TurnstileInstance } from '@marsidev/react-turnstile';
 
 export default function AuthModal({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<"login" | "register" | "forgot">("login");
@@ -12,7 +12,9 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
   const [step, setStep] = useState<"form" | "otp" | "otp-reset">("form"); // For register and reset flows
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [captchaToken, setCaptchaToken] = useState('');
+  const turnstileRef = useRef<TurnstileInstance | null>(null);
 
   // Form state
   const [email, setEmail] = useState('');
@@ -41,6 +43,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
 
   const handleSubmit = async () => {
     setError('');
+    setSuccessMsg('');
     setLoading(true);
     try {
       if (tab === 'login') {
@@ -93,11 +96,14 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
           setTab('login');
           setStep('form');
           setPassword('');
-          setError('Khôi phục mật khẩu thành công. Vui lòng đăng nhập lại.');
+          setOtp(['', '', '', '', '', '']);
+          setSuccessMsg('Khôi phục mật khẩu thành công. Vui lòng đăng nhập lại.');
         }
       }
     } catch (err: any) {
       setError(err.response?.data?.message || 'Có lỗi xảy ra, vui lòng thử lại!');
+      setCaptchaToken('');
+      turnstileRef.current?.reset();
     } finally {
       setLoading(false);
     }
@@ -117,7 +123,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
       });
     } catch (err) {
       console.error(err);
-      alert('Có lỗi xảy ra khi gọi Google Auth');
+      setError('Có lỗi xảy ra khi gọi Google Auth. Vui lòng thử lại.');
     }
   };
 
@@ -139,7 +145,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
         {step === 'form' && tab !== 'forgot' && (
           <div className="flex border-b border-[#333]">
             {(["login", "register"] as const).map(t => (
-              <button key={t} onClick={() => { setTab(t); setError(''); }}
+              <button key={t} onClick={() => { setTab(t); setError(''); setSuccessMsg(''); setCaptchaToken(''); setOtp(['', '', '', '', '', '']); }}
                 className={`flex-1 py-3 text-[11px] md:text-[13px] font-black uppercase tracking-[0.15em] transition-colors ${tab === t ? "text-[#CCFF00] border-b-2 border-[#CCFF00]" : "text-gray-400 hover:text-white"}`}>
                 {t === "login" ? "Đăng nhập" : "Đăng ký"}
               </button>
@@ -149,7 +155,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
 
         {tab === 'forgot' && step === 'form' && (
           <div className="flex border-b border-[#333] px-5 py-4 items-center gap-3">
-            <button onClick={() => { setTab('login'); setError(''); }} className="text-gray-400 hover:text-white">
+            <button onClick={() => { setTab('login'); setError(''); setSuccessMsg(''); setCaptchaToken(''); }} className="text-gray-400 hover:text-white">
               <X size={16} />
             </button>
             <h3 className="font-black uppercase tracking-[0.15em] text-[#CCFF00] text-sm">Quên mật khẩu</h3>
@@ -158,6 +164,7 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
 
         <div className="p-5 flex flex-col gap-4">
           {error && <div className="text-red-500 text-xs bg-red-500/10 p-3 border border-red-500/20">{error}</div>}
+          {successMsg && <div className="text-[#CCFF00] text-xs bg-[#CCFF00]/10 p-3 border border-[#CCFF00]/30">{successMsg}</div>}
 
           {step === 'form' ? (
             <>
@@ -182,17 +189,18 @@ export default function AuthModal({ onClose }: { onClose: () => void }) {
               )}
               {tab === "login" && (
                 <div className="text-right">
-                  <button onClick={() => { setTab('forgot'); setError(''); }} className="text-[11px] md:text-xs text-[#CCFF00] hover:underline">Quên mật khẩu?</button>
+                  <button onClick={() => { setTab('forgot'); setError(''); setSuccessMsg(''); setCaptchaToken(''); }} className="text-[11px] md:text-xs text-[#CCFF00] hover:underline">Quên mật khẩu?</button>
                 </div>
               )}
 
               {/* CLOUDFLARE TURNSTILE CAPTCHA */}
               {(tab === "register" || tab === "forgot") && (
                 <div className="flex justify-center mt-2">
-                  <Turnstile 
-                    siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '1x00000000000000000000AA'} 
+                  <Turnstile
+                    ref={turnstileRef}
+                    siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '1x00000000000000000000AA'}
                     onSuccess={(token) => setCaptchaToken(token)}
-                    onError={() => setError('Captcha bị lỗi, vui lòng thử lại')}
+                    onError={() => { setCaptchaToken(''); setError('Captcha bị lỗi, vui lòng thử lại'); }}
                     options={{ theme: 'dark' }}
                   />
                 </div>

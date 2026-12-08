@@ -1,7 +1,7 @@
-import { IsIn, IsOptional, IsString, IsInt, Min, Length } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsInt, Min, Max, Length, IsEmail } from 'class-validator';
 import { Type } from 'class-transformer';
 
-// DTO validate query params cho GET /admin/dashboard?range=7d
+// Query DTO for GET /admin/dashboard
 export class GetDashboardQueryDto {
   @IsOptional()
   @IsIn(['7d', '30d'], { message: 'range phải là "7d" hoặc "30d"' })
@@ -19,6 +19,7 @@ export class GetAdminOrdersQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 10;
 
   @IsOptional()
@@ -41,6 +42,7 @@ export class GetAdminUsersQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 10;
 
   @IsOptional()
@@ -69,7 +71,7 @@ export class AdminChangePasswordDto {
 }
 
 export class AdminCreateUserDto {
-  @IsString()
+  @IsEmail({}, { message: 'Email không hợp lệ' })
   email: string;
 
   @IsString()

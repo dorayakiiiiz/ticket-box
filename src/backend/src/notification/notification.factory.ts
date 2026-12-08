@@ -1,14 +1,10 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
-import { INotificationChannel } from './interfaces/notification.interface';
+import { ChannelType, INotificationChannel } from './interfaces/notification.interface';
 import { EmailChannel } from './channels/email.channel';
 import { SmsChannel } from './channels/sms.channel';
 import { ZaloChannel } from './channels/zalo.channel';
 
-export enum ChannelType {
-  EMAIL = 'EMAIL',
-  SMS = 'SMS',
-  ZALO = 'ZALO',
-}
+export { ChannelType };
 
 @Injectable()
 export class NotificationFactory {

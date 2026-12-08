@@ -1,20 +1,25 @@
 "use client";
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { Ticket, Download, Loader2 } from "lucide-react";
 import { QRCodeSVG } from 'qrcode.react';
 import { toPng } from 'html-to-image';
 import { ticketService, MyTicketOrder } from "../../services/ticketService";
-import Navbar from "../../components/layout/Navbar";
+import { useAuthStore } from "../../stores/authStore";
+import { fmt } from "../../utils/format";
 
 const D = { fontFamily: "'Barlow Condensed', sans-serif" };
 
-export function fmt(n: number) { return n.toLocaleString("vi-VN"); }
+function isTicketUsed(status: string) {
+  return status === "USED" || status === "CHECKED_IN";
+}
 
-// Map string to a stable color
+// Check "svip" before "vip" since "svip" contains "vip"
 function getColorForZone(zone: string) {
-  if (zone.toLowerCase().includes("vip")) return "#C084FC";
-  if (zone.toLowerCase().includes("svip")) return "#FF2D20";
-  if (zone.toLowerCase().includes("sky")) return "#CCFF00";
+  const z = zone.toLowerCase();
+  if (z.includes("svip")) return "#FF2D20";
+  if (z.includes("vip")) return "#C084FC";
+  if (z.includes("sky")) return "#CCFF00";
   return "#38BDF8"; // default blue
 }
 
@@ -192,11 +197,24 @@ function TicketCard({ order, ticket }: { order: MyTicketOrder; ticket: MyTicketO
 export default function MyTicketsPage() {
   const [tab, setTab] = useState<"upcoming" | "used">("upcoming");
 
+  const router = useRouter();
+  const { isAuthenticated, isInitialized, initialize, openAuthModal } = useAuthStore();
   const [orders, setOrders] = useState<MyTicketOrder[] | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    initialize();
+  }, [initialize]);
+
+  useEffect(() => {
+    if (!isInitialized) return;
+    if (!isAuthenticated) {
+      openAuthModal();
+      router.replace('/');
+      return;
+    }
+
     let isMounted = true;
     const fetchTickets = async () => {
       try {
@@ -205,7 +223,7 @@ export default function MyTicketsPage() {
           setOrders(data);
           setIsLoading(false);
         }
-      } catch (err) {
+      } catch {
         if (isMounted) {
           setError(true);
           setIsLoading(false);
@@ -214,7 +232,7 @@ export default function MyTicketsPage() {
     };
     fetchTickets();
     return () => { isMounted = false; };
-  }, []);
+  }, [isInitialized, isAuthenticated, openAuthModal, router]);
 
   // Flatten orders into individual tickets
   const flatTickets: { order: MyTicketOrder; ticket: MyTicketOrder["tickets"][0] }[] = [];
@@ -227,16 +245,15 @@ export default function MyTicketsPage() {
   }
 
   const filtered = flatTickets.filter(item => {
-    const isUsed = item.ticket.status === "USED";
-    return tab === "used" ? isUsed : !isUsed;
+    const used = isTicketUsed(item.ticket.status);
+    return tab === "used" ? used : !used;
   });
 
-  const upcomingCount = flatTickets.filter(item => item.ticket.status !== "USED").length;
-  const usedCount = flatTickets.filter(item => item.ticket.status === "USED").length;
+  const upcomingCount = flatTickets.filter(item => !isTicketUsed(item.ticket.status)).length;
+  const usedCount = flatTickets.filter(item => isTicketUsed(item.ticket.status)).length;
 
   return (
     <>
-      <Navbar />
       <div className="min-h-screen bg-[#080808] text-white">
         <div className="max-w-[900px] mx-auto px-6 py-12">
           <div className="mb-10">

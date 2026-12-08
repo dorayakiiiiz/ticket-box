@@ -4,8 +4,6 @@ import { CheckCircle, X, EyeOff, Eye, Trash2, Edit, Phone, Mail, Lock } from "lu
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "../../stores/authStore";
 import { ticketService, MyTicketOrder } from "../../services/ticketService";
-import Navbar from "../../components/layout/Navbar";
-import Footer from "../../components/layout/Footer";
 import { authService } from "../../services/authService";
 
 const D = { fontFamily: "'Barlow Condensed', sans-serif" };
@@ -22,7 +20,7 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    // Kiểm tra xác nhận mật khẩu mới trước khi gọi API
+    // Confirm new password matches before calling API
     if (next !== confirm) {
       setError("Mật khẩu xác nhận không khớp!");
       return;
@@ -54,7 +52,6 @@ function ChangePasswordModal({ onClose }: { onClose: () => void }) {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="p-5 flex flex-col gap-4">
-            {/* Hiện thị lỗi từ API */}
             {error && <p className="text-xs text-red-400 bg-red-400/10 border border-red-400/20 px-3 py-2">{error}</p>}
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-[0.15em] text-gray-400 mb-2">Mật khẩu hiện tại</label>
@@ -134,7 +131,7 @@ export default function AccountSettingsPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
 
-  // Auth guard — cùng pattern với /admin/layout.tsx
+  // Redirect unauthenticated users after store hydration
   useEffect(() => {
     initialize();
     setReady(true);
@@ -149,6 +146,7 @@ export default function AccountSettingsPage() {
   const [orders, setOrders] = useState<MyTicketOrder[] | null>(null);
 
   useEffect(() => {
+    if (!ready || !isAuthenticated) return;
     let isMounted = true;
     const fetchTickets = async () => {
       try {
@@ -156,11 +154,11 @@ export default function AccountSettingsPage() {
         if (isMounted) {
           setOrders(data);
         }
-      } catch (err) { }
+      } catch { }
     };
     fetchTickets();
     return () => { isMounted = false; };
-  }, []);
+  }, [ready, isAuthenticated]);
   let upcomingCount = 0;
   if (orders) {
     orders.forEach(order => {
@@ -179,7 +177,7 @@ export default function AccountSettingsPage() {
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
 
-  // Sync lại khi store hydrate xong từ cookie (user thay đổi sau mount)
+  // Sync local form state once store hydrates from cookie
   useEffect(() => {
     if (user?.fullName) setName(user.fullName);
     if (user?.phone) setPhone(user.phone);
@@ -187,7 +185,6 @@ export default function AccountSettingsPage() {
 
   const initials = name.trim().split(" ").slice(-1)[0]?.[0]?.toUpperCase() ?? "U";
 
-  // Gọi API lưu thông tin, cập nhật store + cookie nếu thành công
   async function handleSave() {
     setSaveError("");
     try {
@@ -200,16 +197,19 @@ export default function AccountSettingsPage() {
     }
   }
 
-  // Gọi API xoá tài khoản, sau đó clear state và redirect
+  // Logout and redirect only after account deletion succeeds
   async function handleDeleteAccount() {
+    setSaveError("");
     try {
       await authService.deleteAccount();
-    } catch (err) { }
-    logout();
-    router.push("/");
+      logout();
+      router.push("/");
+    } catch (err: any) {
+      setShowDeleteModal(false);
+      setSaveError(err?.response?.data?.message || "Xóa tài khoản thất bại. Vui lòng thử lại.");
+    }
   }
 
-  // Chờ hydrate store xong — hiện spinner giống admin layout
   if (!ready || !isAuthenticated) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#080808]" suppressHydrationWarning>
@@ -223,7 +223,6 @@ export default function AccountSettingsPage() {
 
   return (
     <>
-      <Navbar />
       <div className="min-h-screen bg-[#080808] text-white">
         <div className="max-w-[720px] mx-auto px-6 py-12">
           <div className="mb-10">
@@ -290,12 +289,11 @@ export default function AccountSettingsPage() {
                 className={`font-black uppercase tracking-[0.12em] text-xs px-6 py-3 transition-colors ${saved ? "bg-[#CCFF00]/20 text-[#CCFF00]" : "bg-[#CCFF00] text-black hover:bg-white"}`}>
                 {saved ? "✓ Đã lưu thay đổi" : "Lưu thay đổi"}
               </button>
-              {/* Hiện lỗi lưu nếu có */}
               {saveError && <p className="text-xs text-red-400 mt-2">{saveError}</p>}
             </div>
           </div>
 
-          {/* Security — ẩn với tài khoản Google OAuth */}
+          {/* Security section hidden for Google OAuth accounts */}
           <div className="bg-[#111] border border-[#333] p-6 mb-3">
             <h2 style={D} className="text-lg font-black uppercase italic mb-5 text-white">Bảo mật</h2>
             <div className="flex items-center justify-between py-2">

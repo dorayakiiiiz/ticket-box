@@ -13,7 +13,7 @@ export const bookingService = {
       { ticketTypeId, quantity },
       {
         headers: {
-          // Header chống double-click — Redis SET NX ở backend
+          // Prevents duplicate submissions via Redis SET NX on the backend
           'Idempotency-Key': idempotencyKey,
           'x-turnstile-token': captchaToken,
         },
@@ -22,7 +22,7 @@ export const bookingService = {
     return res.data;
   },
 
-  // Poll mỗi 2s check order đã được create xong chưa
+  // Poll every 2s until the async order is persisted
   checkStatus: async (idempotencyKey: string): Promise<BookingStatusResponse> => {
     const res = await apiClient.get('/booking/status', {
       params: { key: idempotencyKey },

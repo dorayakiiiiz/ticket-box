@@ -1,7 +1,4 @@
-// Server Component, không dùng "use client"
-// Dùng ISR với revalidate 60 giây theo từng route
-// Thông tin concert ít thay đổi nên cache ở server là hợp lý
-// Phần số vé cần real-time, tách riêng thành Client Component <TicketAvailability>
+// ISR Server Component revalidated every 60 seconds; real-time stock is isolated in TicketAvailability
 import { notFound } from "next/navigation";
 import { Calendar, Clock, MapPin, Users, CheckCircle } from "lucide-react";
 import { getConcertDetail, getMinPrice } from "@/services/concertService";
@@ -18,7 +15,6 @@ export default async function EventDetailPage({
   const { id } = await params;
   const concert = await getConcertDetail(id);
 
-  // 404 nếu không tìm thấy — Next.js tự render not-found page
   if (!concert) notFound();
 
   const D = { fontFamily: "'Barlow Condensed', sans-serif" };
@@ -36,7 +32,6 @@ export default async function EventDetailPage({
 
   return (
     <div className="min-h-screen">
-      {/* Hero cover — render server-side */}
       <div className="relative h-[52vh] overflow-hidden">
         {concert.coverImageUrl ? (
           <img
@@ -54,7 +49,6 @@ export default async function EventDetailPage({
         <div className="absolute inset-0 bg-gradient-to-t from-[#080808] via-[#080808]/50 to-transparent" />
         <div className="absolute inset-0 bg-gradient-to-r from-[#080808]/50 to-transparent" />
 
-        {/* Back button — Client Component nhỏ vì cần router.back() */}
         <BackButton />
 
         <div className="absolute bottom-6 left-6 md:left-12">
@@ -70,9 +64,7 @@ export default async function EventDetailPage({
 
       <div className="max-w-[1400px] mx-auto px-6 md:px-12 py-12">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-12">
-          {/* ── Cột trái: Thông tin concert (server-side, ISR cache) ── */}
           <div>
-            {/* Info bar */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-10">
               {[
                 {
@@ -126,7 +118,6 @@ export default async function EventDetailPage({
 
 
 
-            {/* Ticket types — title + TicketAvailability Client Component */}
             {concert.ticketTypes?.length > 0 && (
               <div>
                 <h2
@@ -135,9 +126,6 @@ export default async function EventDetailPage({
                 >
                   Thông tin vé
                 </h2>
-                {/* TicketAvailability là Client Component, poll SWR mỗi 5 giây.
-                    Chỉ phần số vé được cập nhật, không re-render lại toàn trang.
-                    fallbackTicketTypes là data từ Postgres, hiển thị ngay khi SWR chưa fetch xong. */}
                 <TicketAvailability
                   concertId={concert.id}
                   fallbackTicketTypes={concert.ticketTypes}
@@ -145,7 +133,6 @@ export default async function EventDetailPage({
               </div>
             )}
 
-            {/* Seat map — sơ đồ chỗ ngồi từ Supabase Storage */}
             {concert.seatMapImageUrl && (
               <div className="mt-10">
                 <h2
@@ -172,7 +159,6 @@ export default async function EventDetailPage({
             )}
           </div>
 
-          {/* ── Cột phải: Sticky CTA (Client Component vì có router.push) ── */}
           <div>
             <div className="sticky top-20 bg-[#0a0a0a] border border-[#222] p-6">
               <div className="text-[10px] md:text-xs font-mono tracking-[0.2em] text-gray-500 uppercase mb-1">
@@ -197,7 +183,6 @@ export default async function EventDetailPage({
                 ))}
               </div>
 
-              {/* BookingButton — Client Component nhỏ vì cần router.push */}
               <BookingButton concertId={concert.id} openTime={concert.openTime} />
 
 

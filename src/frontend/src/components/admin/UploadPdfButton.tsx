@@ -19,22 +19,22 @@ export default function UploadPdfButton({ concertId, initialStatus, onStatusChan
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [pollingActive, setPollingActive] = useState(initialStatus === 'PROCESSING');
 
-  // Poll GET /concerts/:id chỉ khi đang PROCESSING
-  const { data } = useSWR(
+  // Poll GET /concerts/:id only while status is PROCESSING
+  const { data, mutate } = useSWR(
     pollingActive ? `/concerts/${concertId}` : null,
     fetcher,
     { refreshInterval: 3000 }
   );
 
-  const currentStatus: AiStatus = data?.aiBioStatus ?? initialStatus;
+  const currentStatus: AiStatus = data?.aiStatus ?? initialStatus;
 
-  // Dừng poll khi job hoàn thành, thông báo parent refresh
+  // Stop polling when job finishes and notify parent
   useEffect(() => {
     if ((currentStatus === 'DONE' || currentStatus === 'FAILED') && pollingActive) {
       setPollingActive(false);
       onStatusChange?.();
     }
-  }, [currentStatus]);
+  }, [currentStatus, pollingActive, onStatusChange]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -56,13 +56,13 @@ export default function UploadPdfButton({ concertId, initialStatus, onStatusChan
     setIsUploading(true);
     try {
       await adminService.uploadBio(concertId, file);
-      setPollingActive(true); // Bắt đầu poll sau khi upload thành công
+      setPollingActive(true);
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
       setUploadError(msg ?? 'Upload thất bại, thử lại sau');
     } finally {
       setIsUploading(false);
-      // Reset input để có thể chọn lại cùng file
+      // Clear input so the same file can be re-selected
       if (inputRef.current) inputRef.current.value = '';
     }
   };
@@ -71,7 +71,8 @@ export default function UploadPdfButton({ concertId, initialStatus, onStatusChan
     try {
       await adminService.resetBio(concertId);
       setPollingActive(false);
-      window.location.reload();
+      await mutate();
+      onStatusChange?.();
     } catch {
       setUploadError('Reset thất bại');
     }
@@ -100,7 +101,7 @@ export default function UploadPdfButton({ concertId, initialStatus, onStatusChan
           <CheckCircle size={13} />
           <span>AI Bio hoàn tất</span>
         </div>
-        {/* Cho phép upload lại */}
+        {/* Re-upload action */}
         <button
           onClick={() => inputRef.current?.click()}
           className="text-[11px] font-medium text-slate-400 hover:text-indigo-600 underline ml-1 transition-colors"
@@ -134,7 +135,7 @@ export default function UploadPdfButton({ concertId, initialStatus, onStatusChan
     );
   }
 
-  // IDLE state — nút upload mặc định
+  // Default IDLE state
   return (
     <div className="flex flex-col gap-1">
       <button

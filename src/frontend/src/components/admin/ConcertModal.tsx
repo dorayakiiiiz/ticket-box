@@ -80,7 +80,7 @@ function fmtTime(iso: string): string {
   });
 }
 
-// ─── ImageUploadField — dùng chung cho cover image và seat map ──────────────
+// Shared image upload and zoom preview field for cover and seat map
 type ImageUploadFieldProps = {
   label: string;
   hint?: string;
@@ -110,10 +110,10 @@ function ImageUploadField({
   const containerRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
 
-  // Reset zoom mỗi khi ảnh thay đổi
+  // Reset zoom whenever image changes
   useEffect(() => { setZoom(1); }, [imageUrl]);
 
-  // Native wheel listener với passive: false để preventDefault() hoạt động
+  // Attach non-passive wheel listener so preventDefault() works
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -130,7 +130,7 @@ function ImageUploadField({
 
   return (
     <div>
-      {/* Header row: label trái + nút Upload lại phải (chỉ khi đã có ảnh) */}
+      {/* Label and re-upload trigger */}
       <div className="flex items-start justify-between mb-2">
         <div>
           <label className={labelCls}>{label}</label>
@@ -199,7 +199,7 @@ function ImageUploadField({
                 {Math.round(zoom * 100)}%
               </div>
             )}
-            {/* Xem đầy đủ overlay */}
+            {/* Full-view overlay */}
             <a
               href={imageUrl}
               target="_blank"
@@ -209,7 +209,7 @@ function ImageUploadField({
               <ExternalLink size={11} /> Xem đầy đủ
             </a>
           </div>
-          {/* Hint bên dưới ảnh */}
+          {/* Zoom hint */}
           <p className="text-[10px] text-gray-400 mt-1">
             {zoom > 1
               ? "Double-click để về 100%"
@@ -257,7 +257,7 @@ type Props = {
   onSwitchToEdit?: () => void;
 };
 
-// ─── Blank ticket type form ──────────────────────────────────────────────────
+// Default empty ticket type form
 const EMPTY_TYPE: CreateTicketTypePayload = {
   name: "",
   price: 0,
@@ -277,7 +277,6 @@ export default function ConcertModal({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // ─── Image upload state ──────────────────────────────────────────────────────
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [coverUploading, setCoverUploading] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
@@ -286,13 +285,20 @@ export default function ConcertModal({
   const [seatMapUploading, setSeatMapUploading] = useState(false);
   const [seatMapError, setSeatMapError] = useState<string | null>(null);
 
-  // ─── Ticket type editor state ───────────────────────────────────────────────
   const [ticketTypes, setTicketTypes] = useState<TicketType[]>([]);
   const [addingType, setAddingType] = useState(false);
   const [editingTypeId, setEditingTypeId] = useState<string | null>(null);
   const [typeForm, setTypeForm] = useState<CreateTicketTypePayload>(EMPTY_TYPE);
   const [typeLoading, setTypeLoading] = useState(false);
   const [typeError, setTypeError] = useState<string | null>(null);
+
+  const toLocalDateTimeInput = (value?: string) => {
+    if (!value) return "";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
 
   useEffect(() => {
     if (concert && mode !== "create") {
@@ -302,12 +308,8 @@ export default function ConcertModal({
         description: concert.description,
         venue: concert.venue,
         city: concert.city,
-        date: concert.date
-          ? new Date(concert.date).toISOString().slice(0, 16)
-          : "",
-        openTime: concert.openTime
-          ? new Date(concert.openTime).toISOString().slice(0, 16)
-          : "",
+        date: toLocalDateTimeInput(concert.date),
+        openTime: toLocalDateTimeInput(concert.openTime),
         coverImageUrl: concert.coverImageUrl ?? "",
       });
       setCoverUrl(concert.coverImageUrl ?? null);
@@ -319,7 +321,7 @@ export default function ConcertModal({
       setSeatMapUrl(null);
       setTicketTypes([]);
     }
-    // Reset editor state khi modal đổi concert/mode
+    // Reset editor state when concert or mode changes
     setAddingType(false);
     setEditingTypeId(null);
     setTypeForm(EMPTY_TYPE);
@@ -327,8 +329,6 @@ export default function ConcertModal({
     setCoverError(null);
     setSeatMapError(null);
   }, [concert, mode]);
-
-  // ─── Ticket type handlers ────────────────────────────────────────────────────
 
   const handleAddType = async () => {
     if (!concert) return;
@@ -408,8 +408,6 @@ export default function ConcertModal({
     setTypeError(null);
   };
 
-  // ─── Image upload handlers ────────────────────────────────────────────────────
-
   const handleCoverUpload = async (file: File) => {
     if (!concert) return;
     setCoverUploading(true);
@@ -417,7 +415,7 @@ export default function ConcertModal({
     try {
       const { imageUrl } = await adminService.uploadConcertImage(concert.id, file, 'cover');
       setCoverUrl(imageUrl);
-      // Sync vào form để handleSubmit không ghi đè URL cũ lên DB
+      // Sync coverImageUrl into form so handleSubmit does not overwrite it
       setForm((prev) => ({ ...prev, coverImageUrl: imageUrl }));
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })
@@ -461,8 +459,8 @@ export default function ConcertModal({
         description: form.description,
         venue: form.venue,
         city: form.city,
-        date: form.date,
-        openTime: form.openTime,
+        date: form.date ? new Date(form.date).toISOString() : form.date,
+        openTime: form.openTime ? new Date(form.openTime).toISOString() : form.openTime,
         coverImageUrl: form.coverImageUrl || undefined,
       };
       if (mode === "edit" && concert) {
@@ -823,7 +821,7 @@ export default function ConcertModal({
               </div>
             )}
 
-            {/* Row 6 — Seat Map (chỉ edit mode — cần concertId) */}
+            {/* Seat map (edit mode only) */}
             {mode === "edit" && concert && (
               <div className="border-t border-gray-100 pt-6">
                 <ImageUploadField
@@ -840,7 +838,7 @@ export default function ConcertModal({
               </div>
             )}
 
-            {/* Row 7 — Ticket Types (chỉ hiển thị khi edit concert đã tồn tại) */}
+            {/* Ticket types (edit mode only) */}
             {mode === "edit" && concert && (
               <div className="border-t border-gray-100 pt-6">
                 <div className="flex items-center justify-between mb-2">

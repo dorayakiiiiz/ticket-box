@@ -1,4 +1,4 @@
-import { Controller, Get, Patch, Delete, Body, Param, Query, Post } from '@nestjs/common';
+import { Controller, Get, Patch, Delete, Body, Param, Query, Post, Req } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { Roles } from 'src/common/decorators/roles.decorator';
 import { UserRole } from 'src/entities/user.entity';
@@ -45,7 +45,7 @@ export class AdminController {
   }
 
   @Delete('users/:id')
-  deleteUser(@Param('id') id: string) {
-    return this.adminService.deleteUser(id);
+  deleteUser(@Param('id') id: string, @Req() req: any) {
+    return this.adminService.deleteUser(id, req.user.id);
   }
 }

@@ -6,15 +6,13 @@ import type { Concert } from '../../../types';
 
 const D = { fontFamily: "'Barlow Condensed', sans-serif" } as const;
 
-// ─── Constants ───────────────────────────────────────────────────────────────
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB — khớp với backend MAX_PDF_SIZE
+// Must match backend MAX_PDF_SIZE
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_MIME = 'application/pdf';
 const POLL_INTERVAL_MS = 3_000;
-const MAX_POLL_COUNT = 20; // 20 × 3s = 60s max wait
+const MAX_POLL_COUNT = 20;
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Validate file client-side trước khi gửi lên server — tránh lãng phí bandwidth */
+// Validate PDF type and size client-side before uploading
 function validateFile(file: File): string | null {
   if (file.type !== ALLOWED_MIME && !file.name.toLowerCase().endsWith('.pdf')) {
     return `File "${file.name}" không phải PDF. Chỉ chấp nhận file .pdf`;
@@ -26,18 +24,15 @@ function validateFile(file: File): string | null {
   return null;
 }
 
-/** Extract error message từ Axios error — phân biệt 403/409/413/500 */
+// Map Axios error codes to user-facing messages
 function extractError(err: unknown, fallback: string): string {
   const axiosErr = err as {
     response?: { data?: { message?: string }; status?: number };
     code?: string;
     message?: string;
   };
-  // Network error (CORS, offline, DNS)
   if (axiosErr?.code === 'ERR_NETWORK') return 'Lỗi kết nối mạng. Kiểm tra backend đang chạy.';
-  // Timeout
   if (axiosErr?.code === 'ECONNABORTED') return 'Request timeout. File có thể quá lớn hoặc mạng chậm.';
-  // Backend trả lỗi cụ thể
   const status = axiosErr?.response?.status;
   const msg = axiosErr?.response?.data?.message;
   if (msg) return `[${status}] ${msg}`;
@@ -47,8 +42,6 @@ function extractError(err: unknown, fallback: string): string {
   if (status === 413) return 'File quá lớn. Giới hạn tối đa 10 MB.';
   return fallback;
 }
-
-// ─── Component ───────────────────────────────────────────────────────────────
 
 export default function AdminAIBioPage() {
   const [concerts, setConcerts] = useState<Concert[]>([]);
@@ -62,9 +55,10 @@ export default function AdminAIBioPage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
 
-  // Ref để cleanup polling khi component unmount
+  // Keep polling interval ref for unmount cleanup
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollCountRef = useRef(0);
+  const [pollCount, setPollCount] = useState(0);
 
   // Cleanup polling on unmount
   useEffect(() => {
@@ -73,12 +67,11 @@ export default function AdminAIBioPage() {
     };
   }, []);
 
-  // Load concerts
+  // Fetch up to 100 concerts so dropdown includes events beyond page 1
   useEffect(() => {
-    adminService.getConcerts().then(res => setConcerts(res.data)).catch(() => {});
+    adminService.getConcerts(1, 100).then(res => setConcerts(res.data)).catch(() => {});
   }, []);
 
-  // ─── File selection với client-side validation ─────────────────────────────
   const handleFileSelect = useCallback((selectedFile: File | null) => {
     setFileError(null);
     if (!selectedFile) {
@@ -92,11 +85,10 @@ export default function AdminAIBioPage() {
       return;
     }
     setFile(selectedFile);
-    setDescriptionResult(''); // reset preview khi chọn file mới
+    setDescriptionResult('');
     setError(null);
   }, []);
 
-  // ─── Generate Bio (upload + poll) ──────────────────────────────────────────
   const handleGenerate = async () => {
     if (!file || !selectedConcertId) return;
 
@@ -107,17 +99,23 @@ export default function AdminAIBioPage() {
       return;
     }
 
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
     setProcessing(true);
     setError(null);
     setDescriptionResult('');
     pollCountRef.current = 0;
+    setPollCount(0);
 
     try {
       await adminService.uploadBio(selectedConcertId, file);
 
-      // Poll for result — MAX_POLL_COUNT lần, sau đó timeout
+      // Poll until DONE, FAILED, or MAX_POLL_COUNT timeout
       pollRef.current = setInterval(async () => {
         pollCountRef.current += 1;
+        setPollCount(pollCountRef.current);
 
         // Fix #2: Timeout sau MAX_POLL_COUNT polls
         if (pollCountRef.current > MAX_POLL_COUNT) {
@@ -158,7 +156,6 @@ export default function AdminAIBioPage() {
     }
   };
 
-  // ─── Save Bio ──────────────────────────────────────────────────────────────
   const handleSave = async () => {
     if (!selectedConcertId || !descriptionResult) return;
     setIsSaving(true);
@@ -176,18 +173,23 @@ export default function AdminAIBioPage() {
     }
   };
 
-  // ─── Fix #4: Reset Bio status (khi bị kẹt PROCESSING) ─────────────────────
+  // Reset stuck PROCESSING status back to IDLE
   const handleReset = async () => {
     if (!selectedConcertId) return;
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
     setIsResetting(true);
     setError(null);
     try {
       await adminService.resetBio(selectedConcertId);
       setProcessing(false);
+      setPollCount(0);
       setDescriptionResult('');
       setFile(null);
       // Refresh concert list
-      const res = await adminService.getConcerts();
+      const res = await adminService.getConcerts(1, 100);
       setConcerts(res.data);
     } catch (err) {
       setError(extractError(err, 'Reset thất bại.'));
@@ -204,14 +206,11 @@ export default function AdminAIBioPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* ─── Left Column: Upload + Concert Select ─── */}
         <div>
-          {/* Upload Section */}
           <div className="bg-white border border-gray-200 p-6 mb-6">
             <h3 className="text-lg font-bold text-gray-900 mb-4">Tải lên Press Kit</h3>
 
             {!file ? (
-              /* Empty state — dotted upload zone */
               <div className="border-2 border-dashed border-gray-300 p-8 text-center mb-4">
                 <Brain size={48} className="mx-auto text-gray-400 mb-4" />
                 <p className="text-sm text-gray-600 mb-4">Tải lên file PDF Press Kit hoặc Artist Profile</p>
@@ -226,7 +225,6 @@ export default function AdminAIBioPage() {
                 </label>
               </div>
             ) : (
-              /* File selected — info + re-upload */
               <div className="border border-gray-200 p-5 mb-4">
                 <div className="flex items-center gap-3 mb-4">
                   <div className="w-10 h-10 bg-gray-100 flex items-center justify-center shrink-0">
@@ -262,7 +260,6 @@ export default function AdminAIBioPage() {
               </div>
             )}
 
-            {/* Fix #1: Client-side file validation error */}
             {fileError && (
               <div className="flex items-start gap-2 bg-red-50 border border-red-200 px-4 py-3 mb-4">
                 <AlertTriangle size={16} className="text-red-500 shrink-0 mt-0.5" />
@@ -276,10 +273,8 @@ export default function AdminAIBioPage() {
             </p>
           </div>
 
-          {/* Concert Selection */}
           <div className="bg-white border border-gray-200 p-6">
             <h3 className="text-lg font-bold text-gray-900 mb-4">Chọn concert</h3>
-            {/* Fix #7: Disable select khi đang processing */}
             <select
               value={selectedConcertId}
               onChange={e => setSelectedConcertId(e.target.value)}
@@ -294,7 +289,6 @@ export default function AdminAIBioPage() {
               ))}
             </select>
 
-            {/* Generate button */}
             <button
               onClick={handleGenerate}
               disabled={processing || !file || !selectedConcertId || !!fileError}
@@ -303,7 +297,6 @@ export default function AdminAIBioPage() {
               {processing ? 'Đang xử lý...' : 'Tạo Mô Tả AI'}
             </button>
 
-            {/* Fix #4: Reset button — hiện khi có error hoặc processing stuck */}
             {selectedConcertId && (error || processing) && (
               <button
                 onClick={handleReset}
@@ -315,7 +308,6 @@ export default function AdminAIBioPage() {
               </button>
             )}
 
-            {/* Error display */}
             {error && (
               <div className="flex items-start gap-2 bg-red-50 border border-red-200 px-4 py-3 mt-3">
                 <AlertTriangle size={16} className="text-red-500 shrink-0 mt-0.5" />
@@ -325,7 +317,6 @@ export default function AdminAIBioPage() {
           </div>
         </div>
 
-        {/* ─── Right Column: Preview ─── */}
         <div className="bg-white border border-gray-200 p-6">
           <h3 className="text-lg font-bold text-gray-900 mb-4">Preview</h3>
           {processing ? (
@@ -334,7 +325,7 @@ export default function AdminAIBioPage() {
                 <div className="w-12 h-12 border-4 border-gray-200 border-t-gray-900 rounded-full animate-spin mx-auto mb-4"></div>
                 <p className="text-sm text-gray-600 mb-1">Đang phân tích PDF và tạo nội dung...</p>
                 <p className="text-xs text-gray-400">
-                  Polling {pollCountRef.current}/{MAX_POLL_COUNT}
+                  Polling {pollCount}/{MAX_POLL_COUNT}
                 </p>
               </div>
             </div>

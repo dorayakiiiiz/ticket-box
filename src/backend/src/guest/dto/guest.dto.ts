@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, IsInt, Min, Length } from 'class-validator';
+import { IsOptional, IsString, IsInt, Min, Max, IsUUID, IsEmail, IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
 
 
@@ -13,6 +13,7 @@ export class GetAdminGuestsQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(100)
   limit?: number = 10;
 
   @IsOptional()
@@ -25,14 +26,14 @@ export class AdminCreateGuestDto {
   fullName: string;
 
   @IsOptional()
-  @IsString()
+  @IsEmail({}, { message: 'Email khách mời không hợp lệ' })
   email?: string;
 
   @IsOptional()
   @IsString()
   phone?: string;
 
-  @IsString()
+  @IsUUID('4', { message: 'concertId phải là UUID hợp lệ' })
   concertId: string;
 }
 
@@ -42,7 +43,7 @@ export class AdminUpdateGuestDto {
   fullName?: string;
 
   @IsOptional()
-  @IsString()
+  @IsEmail({}, { message: 'Email khách mời không hợp lệ' })
   email?: string;
 
   @IsOptional()
@@ -50,5 +51,6 @@ export class AdminUpdateGuestDto {
   phone?: string;
 
   @IsOptional()
+  @IsBoolean()
   isCheckedIn?: boolean;
 }

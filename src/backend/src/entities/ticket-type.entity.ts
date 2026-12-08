@@ -19,7 +19,7 @@ export class TicketType {
   soldQuantity: number;
 
   @Column({ default: 2 })
-  maxPerUser: number; // Max tickets per user
+  maxPerUser: number;
 
   @Column()
   colorCode: string;

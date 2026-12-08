@@ -17,7 +17,7 @@ type UpdateConcertPayload = Partial<CreateConcertPayload> & {
 
 };
 
-// Fetcher dùng cho SWR — trả về data trực tiếp
+// Shared SWR data fetcher
 export const fetcher = (url: string) =>
   apiClient.get(url).then((r) => r.data);
 
@@ -98,8 +98,7 @@ export const adminService = {
     return res.data;
   },
 
-  // Upload ảnh concert (cover) hoặc sơ đồ chỗ ngồi (seatMap) lên Supabase Storage
-  // type: 'cover' | 'seatMap' — backend phân biệt qua query param
+  // Upload concert cover or seat map image to Supabase Storage
   uploadConcertImage: async (concertId: string, file: File, type: 'cover' | 'seatMap'): Promise<{ imageUrl: string }> => {
     const formData = new FormData();
     formData.append('file', file);
@@ -109,8 +108,6 @@ export const adminService = {
     });
     return res.data;
   },
-
-  // ─── Ticket Type CRUD ────────────────────────────────────────────────────────
 
   createTicketType: async (concertId: string, payload: CreateTicketTypePayload): Promise<TicketType> => {
     const res = await apiClient.post(`/concerts/${concertId}/ticket-types`, payload);
@@ -136,8 +133,6 @@ export const adminService = {
     const res = await apiClient.get(`/admin/orders?${params}`);
     return res.data;
   },
-
-  // ─── User Management ─────────────────────────────────────────────────────────
 
   getUserStats: async () => {
     const res = await apiClient.get('/admin/users/stats');
@@ -174,8 +169,6 @@ export const adminService = {
     const res = await apiClient.delete(`/admin/users/${id}`);
     return res.data;
   },
-
-  // ─── Guest Management ────────────────────────────────────────────────────────
 
   getGuests: async (page = 1, limit = 10, search = '') => {
     const params = new URLSearchParams({
