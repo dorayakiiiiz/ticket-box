@@ -4,7 +4,7 @@ import { MoreThan, type Repository } from 'typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
-import { RedisService } from '../redis/redis.service';
+import { RedisService, type TicketTypeMeta } from '../redis/redis.service';
 import { TicketType } from '../entities/ticket-type.entity';
 import { Order, OrderStatus } from '../entities/order.entity';
 import { ConcertStatus } from '../entities/concert.entity';
@@ -32,34 +32,48 @@ export class BookingService {
     quantity: number,
     idempotencyKey: string,
   ) {
-    // Load ticket type metadata (maxPerUser, price, concertId, openTime)
-    const ticketType = await this.ticketTypeRepo.findOne({
-      where: { id: ticketTypeId },
-      relations: { concert: true },
-    });
+    // Read static ticket metadata from Redis first to avoid hitting Postgres on the hot path
+    let ticketType: TicketType | null = null;
+    let meta: TicketTypeMeta | null = await this.redisService.getTicketTypeMeta(ticketTypeId);
 
-    if (!ticketType) {
-      throw new NotFoundException('Loại vé không tồn tại');
+    if (!meta) {
+      ticketType = await this.ticketTypeRepo.findOne({
+        where: { id: ticketTypeId },
+        relations: { concert: true },
+      });
+
+      if (!ticketType) {
+        throw new NotFoundException('Loại vé không tồn tại');
+      }
+      if (!ticketType.concert) {
+        throw new NotFoundException('Concert của loại vé này không tồn tại');
+      }
+
+      meta = {
+        concertId: ticketType.concert.id,
+        price: Number(ticketType.price),
+        maxPerUser: ticketType.maxPerUser,
+        concertStatus: ticketType.concert.status,
+        concertDate: ticketType.concert.date ? new Date(ticketType.concert.date).toISOString() : null,
+        openTime: ticketType.concert.openTime ? new Date(ticketType.concert.openTime).toISOString() : null,
+      };
+      await this.redisService.setTicketTypeMeta(ticketTypeId, meta);
     }
 
-    if (!ticketType.concert) {
-      throw new NotFoundException('Concert của loại vé này không tồn tại');
-    }
-
-    if (ticketType.concert.status === ConcertStatus.CANCELLED || ticketType.concert.status === ConcertStatus.COMPLETED) {
+    if (meta.concertStatus === ConcertStatus.CANCELLED || meta.concertStatus === ConcertStatus.COMPLETED) {
       throw new BadRequestException('Sự kiện đã kết thúc hoặc bị hủy, không thể đặt vé');
     }
 
-    if (ticketType.concert.date && new Date() > new Date(ticketType.concert.date)) {
+    if (meta.concertDate && new Date() > new Date(meta.concertDate)) {
       throw new BadRequestException('Sự kiện đã diễn ra, không thể đặt vé');
     }
 
-    if (ticketType.concert.openTime && new Date() < new Date(ticketType.concert.openTime)) {
+    if (meta.openTime && new Date() < new Date(meta.openTime)) {
       throw new BadRequestException('Sự kiện chưa đến thời gian mở bán vé');
     }
 
-    const eventId = ticketType.concert.id;
-    const maxPerUser = ticketType.maxPerUser;
+    const eventId = meta.concertId;
+    const maxPerUser = meta.maxPerUser;
 
     // Execute atomic Lua check-and-deduct on Redis
     let luaResult = await this.redisService.processBooking(
@@ -71,6 +85,12 @@ export class BookingService {
 
     // Warm missing Redis key from DB (excluding unexpired PENDING orders) and retry once
     if (luaResult === 'CACHE_MISS') {
+      if (!ticketType) {
+        ticketType = await this.ticketTypeRepo.findOne({ where: { id: ticketTypeId } });
+      }
+      if (!ticketType) {
+        throw new NotFoundException('Loại vé không tồn tại');
+      }
       const expirationThreshold = new Date(Date.now() - 15 * 60 * 1000);
       const pendingOrders = await this.orderRepo.find({
         where: {
@@ -114,7 +134,7 @@ export class BookingService {
         eventId,
         quantity,
         idempotencyKey,
-        unitPrice: ticketType.price,
+        unitPrice: meta.price,
       }, {
         attempts: 3,
         backoff: { type: 'exponential', delay: 2000 },

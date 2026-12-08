@@ -10,17 +10,19 @@ import { AiBioProcessor } from './ai-bio.processor';
 import { AiProviderModule } from '../ai-provider/ai-provider.module';
 import { Order } from '../entities/order.entity';
 import { StorageModule } from '../storage/storage.module';
+import { TicketRedisModule } from '../redis/redis.module';
 
 @Module({
   imports: [
     ConfigModule,
-    TypeOrmModule.forFeature([Concert, TicketType, Order]), // TicketType cần cho warm-up, Order cho tính pending vé
+    TypeOrmModule.forFeature([Concert, TicketType, Order]),
     BullModule.registerQueue({ name: 'ticketbox.concert.ai-bio' }),
     AiProviderModule,
-    StorageModule, // Cho phép ConcertService inject StorageService
+    StorageModule,
+    TicketRedisModule,
   ],
   providers: [ConcertService, AiBioProcessor],
   controllers: [ConcertController],
-  exports: [ConcertService], // Export để ConcertService có thể dùng ConfigService trong module khác nếu cần
+  exports: [ConcertService],
 })
 export class ConcertModule {}

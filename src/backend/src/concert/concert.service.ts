@@ -21,6 +21,7 @@ import { CreateConcertDto, UpdateConcertDto } from './dto/concert.dto';
 import { CreateTicketTypeDto, UpdateTicketTypeDto } from './dto/ticket-type.dto';
 import { InjectRedis } from '@nestjs-modules/ioredis';
 import { StorageService } from '../storage/storage.service';
+import { RedisService } from '../redis/redis.service';
 import { cleanPdfText } from '../ai-provider/utils/clean-pdf-text';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -49,6 +50,7 @@ export class ConcertService implements OnApplicationBootstrap {
     @InjectRepository(Order) private readonly orderRepo: Repository<Order>,
     @InjectQueue(AI_BIO_QUEUE) private readonly aiBioQueue: Queue,
     @InjectRedis() private readonly redis: Redis,
+    private readonly redisService: RedisService,
     private readonly configService: ConfigService,
     private readonly storageService: StorageService,
   ) {}
@@ -70,16 +72,31 @@ export class ConcertService implements OnApplicationBootstrap {
     return ticketType.totalQuantity - ticketType.soldQuantity - pendingQuantity;
   }
 
-  // Warm Redis inventory on startup using SET NX to preserve live counters
+  // Warm Redis inventory and ticket metadata on startup
   async onApplicationBootstrap() {
     try {
-      const types = await this.ticketTypeRepo.find();
+      const types = await this.ticketTypeRepo.find({ relations: { concert: true } });
       if (types.length === 0) return;
 
       const pipeline = this.redis.pipeline();
       for (const t of types) {
         const available = await this.calculateAvailableFromDB(t);
         pipeline.set(redisKey(t.id), available, 'NX');
+        if (t.concert) {
+          pipeline.set(
+            `ticket_type:${t.id}:meta`,
+            JSON.stringify({
+              concertId: t.concert.id,
+              price: Number(t.price),
+              maxPerUser: t.maxPerUser,
+              concertStatus: t.concert.status,
+              concertDate: t.concert.date ? new Date(t.concert.date).toISOString() : null,
+              openTime: t.concert.openTime ? new Date(t.concert.openTime).toISOString() : null,
+            }),
+            'EX',
+            86400,
+          );
+        }
       }
       await pipeline.exec();
 
@@ -145,8 +162,11 @@ export class ConcertService implements OnApplicationBootstrap {
     if (user.role !== UserRole.ORGANIZER) {
       throw new ForbiddenException('Chỉ ban tổ chức mới có quyền cập nhật concert');
     }
-    await this.findOne(id); // throw 404 nếu không tồn tại
+    const existing = await this.findOne(id);
     await this.concertRepo.update(id, dto as any);
+    if (existing.ticketTypes?.length) {
+      await this.redisService.delTicketTypeMeta(existing.ticketTypes.map((t) => t.id));
+    }
     return this.findOne(id);
   }
 
@@ -256,6 +276,9 @@ export class ConcertService implements OnApplicationBootstrap {
 
     // Soft-delete concert to preserve historical order and ticket records
     await this.concertRepo.softRemove(concert);
+    if (concert.ticketTypes?.length) {
+      await this.redisService.delTicketTypeMeta(concert.ticketTypes.map((t) => t.id));
+    }
   }
 
   async createTicketType(
@@ -272,6 +295,14 @@ export class ConcertService implements OnApplicationBootstrap {
     const saved = await this.ticketTypeRepo.save(ticketType);
 
     await this.redis.set(redisKey(saved.id), dto.totalQuantity);
+    await this.redisService.setTicketTypeMeta(saved.id, {
+      concertId: concert.id,
+      price: Number(saved.price),
+      maxPerUser: saved.maxPerUser,
+      concertStatus: concert.status,
+      concertDate: concert.date ? new Date(concert.date).toISOString() : null,
+      openTime: concert.openTime ? new Date(concert.openTime).toISOString() : null,
+    });
     this.logger.info(`Created ticket type ${saved.id} for concert ${concertId}, seeded Redis = ${dto.totalQuantity}`);
 
     return saved;
@@ -324,6 +355,7 @@ export class ConcertService implements OnApplicationBootstrap {
     }
 
     await this.ticketTypeRepo.update(typeId, dto);
+    await this.redisService.delTicketTypeMeta(typeId);
     return this.ticketTypeRepo.findOne({ where: { id: typeId } }) as Promise<TicketType>;
   }
 
@@ -354,6 +386,7 @@ export class ConcertService implements OnApplicationBootstrap {
     }
 
     await this.redis.del(redisKey(typeId));
+    await this.redisService.delTicketTypeMeta(typeId);
     await this.ticketTypeRepo.remove(ticketType);
     this.logger.info(`Removed ticket type ${typeId} from concert ${concertId}`);
   }

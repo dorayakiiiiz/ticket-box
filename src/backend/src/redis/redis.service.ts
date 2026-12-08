@@ -5,6 +5,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 
+export interface TicketTypeMeta {
+  concertId: string;
+  price: number;
+  maxPerUser: number;
+  concertStatus: string;
+  concertDate: string | null;
+  openTime: string | null;
+}
+
+const META_TTL_SECONDS = 24 * 60 * 60;
+
 @Injectable()
 export class RedisService implements OnModuleInit {
   // Store Lua script SHA1 for EVALSHA and raw content as NOSCRIPT fallback
@@ -89,6 +100,31 @@ export class RedisService implements OnModuleInit {
   // Seed ticket stock only if missing to preserve live counters
   async seedTicketAvailabilityIfMissing(ticketTypeId: string, available: number): Promise<void> {
     await this.redis.set(`ticket_type:${ticketTypeId}:available`, available, 'NX');
+  }
+
+  async getTicketTypeMeta(ticketTypeId: string): Promise<TicketTypeMeta | null> {
+    const raw = await this.redis.get(`ticket_type:${ticketTypeId}:meta`);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as TicketTypeMeta;
+    } catch {
+      return null;
+    }
+  }
+
+  async setTicketTypeMeta(ticketTypeId: string, meta: TicketTypeMeta): Promise<void> {
+    await this.redis.set(
+      `ticket_type:${ticketTypeId}:meta`,
+      JSON.stringify(meta),
+      'EX',
+      META_TTL_SECONDS,
+    );
+  }
+
+  async delTicketTypeMeta(ticketTypeIds: string | string[]): Promise<void> {
+    const ids = Array.isArray(ticketTypeIds) ? ticketTypeIds : [ticketTypeIds];
+    if (ids.length === 0) return;
+    await this.redis.del(...ids.map((id) => `ticket_type:${id}:meta`));
   }
 
   // Atomically restore inventory if key exists and clamp user held count >= 0
