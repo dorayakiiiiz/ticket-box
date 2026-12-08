@@ -40,11 +40,11 @@ export default function AdminConcertsPage() {
   const [search, setSearch] = useState("");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Filter — applied values (gửi lên API)
+  // Applied filters sent to API
   const [filterStatus, setFilterStatus] = useState("");
   const [filterCity, setFilterCity] = useState("");
 
-  // Filter — draft values (đang chọn trong panel, chưa áp dụng)
+  // Draft filters edited inside dropdown before applying
   const [draftStatus, setDraftStatus] = useState("");
   const [draftCity, setDraftCity] = useState("");
 
@@ -86,12 +86,17 @@ export default function AdminConcertsPage() {
     [],
   );
 
-  // Gọi lại API khi search, page, hoặc filter thay đổi
   useEffect(() => {
     fetchConcerts(currentPage, search, filterStatus, filterCity);
   }, [currentPage, search, filterStatus, filterCity, fetchConcerts]);
 
-  // Debounce search input 300ms — reset về page 1 khi search thay đổi
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  // Debounce search input 300ms and reset to page 1
   const handleSearchChange = (val: string) => {
     setSearchInput(val);
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -101,7 +106,7 @@ export default function AdminConcertsPage() {
     }, 300);
   };
 
-  // Đóng panel khi click ra ngoài
+  // Close filter panel on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (
@@ -115,14 +120,12 @@ export default function AdminConcertsPage() {
     return () => document.removeEventListener("mousedown", handler);
   }, [filterOpen]);
 
-  // Mở panel — sync draft từ applied values
   const openFilter = () => {
     setDraftStatus(filterStatus);
     setDraftCity(filterCity);
     setFilterOpen((v) => !v);
   };
 
-  // Áp dụng filter
   const applyFilter = () => {
     setFilterStatus(draftStatus);
     setFilterCity(draftCity);
@@ -130,7 +133,6 @@ export default function AdminConcertsPage() {
     setFilterOpen(false);
   };
 
-  // Xóa toàn bộ filter
   const clearFilter = () => {
     setDraftStatus("");
     setDraftCity("");
@@ -140,7 +142,6 @@ export default function AdminConcertsPage() {
     setFilterOpen(false);
   };
 
-  // Đếm số filter đang active để hiện badge
   const activeFilterCount = [filterStatus, filterCity].filter(Boolean).length;
 
   const openCreate = () => {
@@ -188,7 +189,6 @@ export default function AdminConcertsPage() {
 
   return (
     <div className="p-8">
-      {/* Header — Figma exact */}
       <div className="flex items-center justify-between mb-8">
         <div>
           <h1
@@ -207,7 +207,6 @@ export default function AdminConcertsPage() {
         </button>
       </div>
 
-      {/* Search & Filter */}
       <div className="flex gap-4 mb-6">
         <div className="flex-1 relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -220,7 +219,6 @@ export default function AdminConcertsPage() {
           />
         </div>
 
-        {/* Filter button + dropdown panel */}
         <div className="relative" ref={filterPanelRef}>
           <button
             onClick={openFilter}
@@ -239,7 +237,6 @@ export default function AdminConcertsPage() {
             )}
           </button>
 
-          {/* Dropdown panel */}
           {filterOpen && (
             <div className="absolute right-0 top-full mt-1 w-72 bg-white border border-gray-200 shadow-lg z-50">
               <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
@@ -250,7 +247,6 @@ export default function AdminConcertsPage() {
               </div>
 
               <div className="px-4 py-4 space-y-4">
-                {/* Trạng thái */}
                 <div>
                   <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
                     Trạng thái
@@ -266,7 +262,6 @@ export default function AdminConcertsPage() {
                   </select>
                 </div>
 
-                {/* Thành phố */}
                 <div>
                   <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
                     Thành phố
@@ -300,7 +295,6 @@ export default function AdminConcertsPage() {
         </div>
       </div>
 
-      {/* Active filter chips */}
       {activeFilterCount > 0 && (
         <div className="flex items-center gap-2 mb-4 flex-wrap">
           <span className="text-xs text-gray-500">Đang lọc:</span>
@@ -323,14 +317,12 @@ export default function AdminConcertsPage() {
         </div>
       )}
 
-      {/* Loading */}
       {isLoading && (
         <div className="text-center py-12 text-sm text-gray-500">
           Đang tải...
         </div>
       )}
 
-      {/* Error */}
       {!isLoading && error && (
         <div className="bg-white border border-red-200 px-6 py-10 text-center">
           <p className="text-red-600 text-sm font-medium mb-2">{error}</p>
@@ -343,25 +335,15 @@ export default function AdminConcertsPage() {
         </div>
       )}
 
-      {/* Concerts Grid — Figma: 3-col grid with image cards */}
       {!isLoading && !error && concerts.length > 0 && (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {concerts.map((event) => {
-              const sold =
-                event.ticketTypes?.length > 0
-                  ? Math.round(
-                      (event.ticketTypes.reduce(
-                        (s, t) => s + t.soldQuantity,
-                        0,
-                      ) /
-                        event.ticketTypes.reduce(
-                          (s, t) => s + t.totalQuantity,
-                          0,
-                        )) *
-                        100,
-                    )
-                  : 0;
+              const totalQty =
+                event.ticketTypes?.reduce((s, t) => s + t.totalQuantity, 0) ?? 0;
+              const soldQty =
+                event.ticketTypes?.reduce((s, t) => s + t.soldQuantity, 0) ?? 0;
+              const sold = totalQty > 0 ? Math.round((soldQty / totalQty) * 100) : 0;
               return (
                 <div
                   key={event.id}
@@ -426,7 +408,6 @@ export default function AdminConcertsPage() {
             })}
           </div>
 
-          {/* Pagination — server-side */}
           <div className="mt-6 flex items-center justify-between">
             <p className="text-sm text-gray-500">
               Hiển thị{" "}
@@ -476,7 +457,6 @@ export default function AdminConcertsPage() {
         </>
       )}
 
-      {/* Empty */}
       {!isLoading && !error && concerts.length === 0 && (
         <div className="bg-white border border-gray-200 px-6 py-16 text-center">
           <p className="text-sm text-gray-500 mb-4">Chưa có concert nào</p>
@@ -489,7 +469,6 @@ export default function AdminConcertsPage() {
         </div>
       )}
 
-      {/* Modal */}
       {modalOpen && (
         <ConcertModal
           mode={modalMode}
@@ -502,7 +481,6 @@ export default function AdminConcertsPage() {
         />
       )}
 
-      {/* Delete Confirm — Figma style */}
       {deletingConcert && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           <div

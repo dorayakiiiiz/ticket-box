@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 import { Order } from './order.entity';
 
 export enum TicketStatus {
@@ -18,6 +18,7 @@ export class Ticket {
   @Column({ type: 'enum', enum: TicketStatus, default: TicketStatus.VALID })
   status: TicketStatus;
 
+  @Index()
   @ManyToOne(() => Order, order => order.tickets, { onDelete: 'CASCADE' })
   order: Order;
 

@@ -1,16 +1,5 @@
--- ============================================================
--- Lua script: atomic ticket booking
--- ============================================================
--- Chạy nguyên tử trên redis đơn luồng, không ai chen ngang được trong khi script đang chạy, đảm bảo không oversell
---
--- KEYS[1] = ticket_type:{ticketTypeId}:available  (số vé còn lại)
--- KEYS[2] = user:{userId}:ticket_type:{ticketTypeId}:tickets_held  (số vé user này đã mua của Loại vé nà)
---
--- ARGV[1] = quantity (số vé muốn mua)
--- ARGV[2] = maxPerUser (giới hạn tối đa mỗi user cho loại vé này)
---
--- Return: 'SUCCESS' | 'SOLD_OUT' | 'LIMIT_EXCEEDED'
--- ============================================================
+-- Atomic ticket booking script executed on single-threaded Redis
+-- Returns 'SUCCESS', 'SOLD_OUT', 'LIMIT_EXCEEDED', or 'CACHE_MISS'
 
 local ticket_key = KEYS[1]
 local user_limit_key = KEYS[2]
@@ -18,21 +7,26 @@ local user_limit_key = KEYS[2]
 local qty = tonumber(ARGV[1])
 local max_per_user = tonumber(ARGV[2])
 
--- Kiểm tra user đã mua bao nhiêu vé cho event này
--- Nếu key chưa tồn tại, GET trả nil -> dùng '0' làm fallback
+-- Enforce per-user ticket limit
 local user_bought = tonumber(redis.call('GET', user_limit_key) or '0')
 if (user_bought + qty) > max_per_user then
     return 'LIMIT_EXCEEDED'
 end
 
--- Kiểm tra số vé còn lại trong redis
-local available = tonumber(redis.call('GET', ticket_key) or '0')
+-- Check available stock; return CACHE_MISS if key was evicted
+local raw_available = redis.call('GET', ticket_key)
+if not raw_available then
+    return 'CACHE_MISS'
+end
+
+local available = tonumber(raw_available)
 if available < qty then
     return 'SOLD_OUT'
 end
 
--- Tiến hành trừ vé + tăng counter user
+-- Deduct inventory and increment user held counter with 30-day TTL
 redis.call('DECRBY', ticket_key, qty)
 redis.call('INCRBY', user_limit_key, qty)
+redis.call('EXPIRE', user_limit_key, 2592000)
 
 return 'SUCCESS'

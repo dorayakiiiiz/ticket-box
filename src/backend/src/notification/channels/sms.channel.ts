@@ -14,7 +14,7 @@ export class SmsChannel implements INotificationChannel {
       case 'send-otp':
         return `TicketZ: Ma OTP cua ban la ${data.otpCode}. Hieu luc 5 phut.`;
       case 'send-ticket':
-        return `TicketZ: Dat ve thanh cong! Su kien: ${data.concertName}, Ma don: ${data.orderId}. Vui long kiem tra app.`;
+        return `TicketZ: Dat ve thanh cong! Su kien: ${data.concertName}, Ma don: ${data.orderCode || data.orderId}. Vui long kiem tra app.`;
       case 'send-reminder':
         return `TicketZ: Su kien ${data.concertName} se dien ra vao luc ${data.eventDate}. Nho mang theo E-Ticket nhe!`;
       default:

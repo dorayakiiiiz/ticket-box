@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AiProviderService } from '../ai-provider.interface';
 
-// Stub — chưa implement, thêm package 'openai' khi cần dùng
+// Stub provider; install 'openai' package before enabling
 @Injectable()
 export class OpenAiProvider implements AiProviderService {
   constructor(private readonly configService: ConfigService) {}

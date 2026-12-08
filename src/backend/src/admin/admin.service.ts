@@ -180,7 +180,19 @@ export class AdminService {
 
     await this.userRepo.save(user);
 
-    return { message: 'Cập nhật thành công', user };
+    return {
+      message: 'Cập nhật thành công',
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        phone: user.phone,
+        role: user.role,
+        isVerified: user.isVerified,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
+      },
+    };
   }
 
   async changeUserPassword(userId: string, data: import('./dto/admin.dto').AdminChangePasswordDto) {
@@ -193,53 +205,51 @@ export class AdminService {
     return { message: 'Đổi mật khẩu thành công' };
   }
 
-  async deleteUser(userId: string) {
+  async deleteUser(userId: string, currentAdminId?: string) {
+    if (currentAdminId && userId === currentAdminId) {
+      throw new BadRequestException('Không thể tự xóa tài khoản quản trị đang đăng nhập');
+    }
+
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('Không tìm thấy người dùng');
 
-    // Admin should not delete themselves, but this is handled by FE (hiding button) 
-    // and can be double checked in controller if we inject req.user
-    await this.userRepo.update(userId, {
-      fullName: null,
-      phone: null,
-      password: null,
-      email: `deleted_${userId}@deleted.local`,
-    } as any);
-    await this.userRepo.softDelete(userId);
+    await this.userRepo.manager.transaction(async (manager) => {
+      await manager.update(User, userId, {
+        fullName: null,
+        phone: null,
+        password: null,
+        email: `deleted_${userId}@deleted.local`,
+      } as any);
+      await manager.softDelete(User, userId);
+    });
 
     return { message: 'Đã xóa người dùng' };
   }
 
-  // ─── Stats Cards ─────────────────────────────────────────────────────────────
-
-
+  // Dashboard summary stats
   private async getStats() {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
     const [revenueResult, ticketsResult, activeEvents, checkedInToday] = await Promise.all([
-      // Tổng doanh thu từ đơn PAID
       this.orderRepo
         .createQueryBuilder('o')
         .select('SUM(o.totalAmount)', 'total')
         .where('o.status = :status', { status: OrderStatus.PAID })
         .getRawOne<{ total: string }>(),
 
-      // Tổng vé đã bán (quantity trong đơn PAID)
       this.orderRepo
         .createQueryBuilder('o')
         .select('SUM(o.quantity)', 'total')
         .where('o.status = :status', { status: OrderStatus.PAID })
         .getRawOne<{ total: string }>(),
 
-      // Sự kiện chưa diễn ra (date >= hôm nay, chưa xóa mềm)
       this.concertRepo
         .createQueryBuilder('c')
         .where('c.date >= :today', { today })
         .andWhere('c.deletedAt IS NULL')
         .getCount(),
 
-      // Số vé check-in hôm nay (ticket status = USED, updatedAt >= đầu ngày)
       this.ticketRepo
         .createQueryBuilder('t')
         .where('t.status = :status', { status: TicketStatus.USED })
@@ -255,8 +265,6 @@ export class AdminService {
       updatedAt: new Date().toISOString(),
     };
   }
-
-  // ─── Revenue Chart ────────────────────────────────────────────────────────────
 
   private async getRevenueChart(days: number) {
     const since = new Date();
@@ -280,42 +288,51 @@ export class AdminService {
     }));
   }
 
-  // ─── Concert Performance ──────────────────────────────────────────────────────
-
+  // Aggregate ticket types and paid orders separately to avoid a SQL Cartesian product
   private async getConcertPerformance() {
-    // Dùng query builder join concerts → ticket_types → orders để tính sold% và revenue
-    const rows = await this.concertRepo
-      .createQueryBuilder('c')
-      .select('c.id', 'id')
-      .addSelect('c.name', 'name')
-      .addSelect('COALESCE(SUM(tt.soldQuantity), 0)', 'soldQuantity')
-      .addSelect('COALESCE(SUM(tt.totalQuantity), 0)', 'totalQuantity')
-      .addSelect('COALESCE(SUM(o.totalAmount), 0)', 'revenue')
-      .leftJoin('c.ticketTypes', 'tt')
-      .leftJoin(Order, 'o', 'o.concertId = c.id AND o.status = :paid', { paid: OrderStatus.PAID })
-      .where('c.deletedAt IS NULL')
-      .groupBy('c.id')
-      .orderBy('revenue', 'DESC')
-      .limit(10)
-      .getRawMany<{
-        id: string;
-        name: string;
-        soldQuantity: string;
-        totalQuantity: string;
-        revenue: string;
-      }>();
+    const [concerts, ticketAggs, revenueAggs] = await Promise.all([
+      this.concertRepo.find({ select: { id: true, name: true } }),
+      this.concertRepo
+        .createQueryBuilder('c')
+        .select('c.id', 'concertId')
+        .addSelect('COALESCE(SUM(tt.soldQuantity), 0)', 'soldQuantity')
+        .addSelect('COALESCE(SUM(tt.totalQuantity), 0)', 'totalQuantity')
+        .leftJoin('c.ticketTypes', 'tt')
+        .where('c.deletedAt IS NULL')
+        .groupBy('c.id')
+        .getRawMany<{ concertId: string; soldQuantity: string; totalQuantity: string }>(),
+      this.orderRepo
+        .createQueryBuilder('o')
+        .select('o.concertId', 'concertId')
+        .addSelect('COALESCE(SUM(o.totalAmount), 0)', 'revenue')
+        .where('o.status = :paid', { paid: OrderStatus.PAID })
+        .groupBy('o.concertId')
+        .getRawMany<{ concertId: string; revenue: string }>(),
+    ]);
 
-    return rows.map(r => {
-      const sold = parseInt(r.soldQuantity, 10);
-      const total = parseInt(r.totalQuantity, 10);
-      return {
-        id: r.id,
-        name: r.name,
-        soldQuantity: sold,
-        totalQuantity: total,
-        soldPercent: total > 0 ? Math.round((sold / total) * 100) : 0,
-        revenue: parseFloat(r.revenue),
-      };
-    });
+    const ticketMap = new Map<string, { concertId: string; soldQuantity: string; totalQuantity: string }>(
+      ticketAggs.map(t => [t.concertId, t]),
+    );
+    const revenueMap = new Map<string, number>(
+      revenueAggs.map(r => [r.concertId, parseFloat(r.revenue ?? '0')]),
+    );
+
+    return concerts
+      .map(c => {
+        const t = ticketMap.get(c.id);
+        const sold = parseInt(t?.soldQuantity ?? '0', 10);
+        const total = parseInt(t?.totalQuantity ?? '0', 10);
+        const revenue = revenueMap.get(c.id) ?? 0;
+        return {
+          id: c.id,
+          name: c.name,
+          soldQuantity: sold,
+          totalQuantity: total,
+          soldPercent: total > 0 ? Math.round((sold / total) * 100) : 0,
+          revenue,
+        };
+      })
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 10);
   }
 }

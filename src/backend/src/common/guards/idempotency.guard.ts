@@ -15,15 +15,17 @@ export class IdempotencyGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const idempotencyKey = request.headers['idempotency-key'];
 
-    if (!idempotencyKey) {
+    if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.length > 128) {
       throw new HttpException(
-        'Thiếu header Idempotency-Key',
+        'Header Idempotency-Key không hợp lệ hoặc bị thiếu',
         HttpStatus.BAD_REQUEST,
       );
     }
 
-    // Nếu key chưa tồn tại -> set + return true, nếu đã tồn tại -> return false
-    const isNewRequest = await this.redisService.checkIdempotency(idempotencyKey);
+    // Scope idempotency key per user so different users cannot collide
+    const scopedKey = request.user?.id ? `${request.user.id}:${idempotencyKey}` : idempotencyKey;
+
+    const isNewRequest = await this.redisService.checkIdempotency(scopedKey);
 
     if (!isNewRequest) {
       throw new HttpException(

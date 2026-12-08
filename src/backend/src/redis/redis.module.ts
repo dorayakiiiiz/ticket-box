@@ -1,13 +1,7 @@
 import { Module } from '@nestjs/common';
 import { RedisService } from './redis.service';
 
-/**
- * RedisModule — module bọc RedisService
- * Export RedisService để BookingModule và các module khác có thể inject
- *
- * Lưu ý: ioredis connection đã được đăng ký ở AppModule (RedisModule từ @nestjs-modules/ioredis)
- * Module này chỉ wrap thêm business logic (Lua Script, Idempotency, v.v.)
- */
+// Wraps RedisService (Lua scripts, idempotency, distributed locks) using the global ioredis connection
 @Module({
   providers: [RedisService],
   exports: [RedisService],

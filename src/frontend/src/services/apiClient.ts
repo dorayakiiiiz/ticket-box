@@ -8,11 +8,21 @@ const apiClient = axios.create({
   withCredentials: true,
 });
 
+const AUTH_CREDENTIAL_PATHS = [
+  '/auth/login',
+  '/auth/change-password',
+  '/auth/verify-otp',
+  '/auth/reset-password',
+  '/auth/me',
+];
+
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Xử lý lỗi chung (VD: Token hết hạn -> Xóa token)
-    if (error.response?.status === 401) {
+    const reqUrl: string = error.config?.url || '';
+    const isCredentialCheck = AUTH_CREDENTIAL_PATHS.some((p) => reqUrl.includes(p));
+    // Auto-logout only on expired session 401s, not credential verification failures
+    if (error.response?.status === 401 && !isCredentialCheck) {
       useAuthStore.getState().logout();
     }
     return Promise.reject(error);

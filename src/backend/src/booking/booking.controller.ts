@@ -20,16 +20,15 @@ import { Public } from '../common/guards/jwt.strategy';
 export class BookingController {
   constructor(private readonly bookingService: BookingService) { }
 
-  // POST /booking — Đặt vé (cần auth + rate limit + idempotency)
+  // Reserve tickets atomically via rate limit, captcha, and idempotency guards
   @Post()
   @UseGuards(ThrottlerGuard, CaptchaGuard, IdempotencyGuard)
-  @Throttle({ default: { limit: 3, ttl: 1000 } }) // Tối đa 3 request / 1 giây
-  @HttpCode(HttpStatus.ACCEPTED) // 202 — "Đang xử lý"
+  @Throttle({ default: { limit: 3, ttl: 1000 } })
+  @HttpCode(HttpStatus.ACCEPTED)
   async bookTickets(
     @Req() req: any,
     @Body() body: CreateBookingDto,
   ) {
-    // userId lấy từ JWT payload (đã được JwtAuthGuard gán vào req.user)
     const userId = req.user.id;
     const idempotencyKey = req.headers['idempotency-key'];
 
@@ -43,11 +42,11 @@ export class BookingController {
 
   // GET /booking/status?key=<idempotencyKey>
   @Get('status')
-  async checkStatus(@Query('key') idempotencyKey: string) {
+  async checkStatus(@Req() req: any, @Query('key') idempotencyKey: string) {
     if (!idempotencyKey) {
       return { status: 'error', message: 'Thiếu query param key' };
     }
 
-    return this.bookingService.checkBookingStatus(idempotencyKey);
+    return this.bookingService.checkBookingStatus(idempotencyKey, req.user.id);
   }
 }

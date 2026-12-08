@@ -36,7 +36,7 @@ export class BrevoStrategy implements IMailStrategy {
         { err: error.response ? error.response.body : error },
         `Brevo: Failed to send email to ${to}`,
       );
-      return false;
+      throw error;
     }
   }
 }

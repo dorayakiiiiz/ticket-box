@@ -6,7 +6,7 @@ import AdminSidebar from '../../components/admin/AdminSidebar';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { isAuthenticated, initialize } = useAuthStore();
+  const { user, isAuthenticated, initialize } = useAuthStore();
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -14,18 +14,20 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     setReady(true);
   }, [initialize]);
 
+  const isOrganizer = isAuthenticated && user?.role === 'ORGANIZER';
+
   useEffect(() => {
-    if (ready && !isAuthenticated) {
+    if (ready && !isOrganizer) {
       router.replace('/');
     }
-  }, [ready, isAuthenticated, router]);
+  }, [ready, isOrganizer, router]);
 
-  if (!ready || !isAuthenticated) {
+  if (!ready || !isOrganizer) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50" suppressHydrationWarning>
         <div className="flex items-center gap-3" suppressHydrationWarning>
           <div className="w-5 h-5 border-2 border-gray-900 border-t-transparent rounded-full animate-spin" suppressHydrationWarning />
-          <span className="text-sm text-gray-500 font-medium">Đang kiểm tra đăng nhập...</span>
+          <span className="text-sm text-gray-500 font-medium">Đang kiểm tra quyền truy cập...</span>
         </div>
       </div>
     );

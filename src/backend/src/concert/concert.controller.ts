@@ -11,7 +11,7 @@ import { UserRole } from 'src/entities/user.entity';
 const MAX_PDF_SIZE = 10 * 1024 * 1024; // 10MB
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
 
-// Multer fileFilter — chặn non-PDF trước khi load vào memory
+// Reject non-PDF uploads before buffering into memory
 const pdfFileFilter = (_req: any, file: Express.Multer.File, cb: any) => {
   const isPdf = file.mimetype === 'application/pdf' && file.originalname.toLowerCase().endsWith('.pdf');
   if (!isPdf) {
@@ -20,7 +20,7 @@ const pdfFileFilter = (_req: any, file: Express.Multer.File, cb: any) => {
   cb(null, true);
 };
 
-// Multer fileFilter — chỉ chấp nhận ảnh
+// Allow only supported image MIME types
 const imageFileFilter = (_req: any, file: Express.Multer.File, cb: any) => {
   const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
   if (!allowedMimes.includes(file.mimetype)) {
@@ -37,7 +37,6 @@ export class ConcertController {
   @Public()
   @Get()
   findAll(@Query() query: GetConcertsQueryDto) {
-    // DTO đã validate và transform (page/limit → number) qua ValidationPipe
     return this.concertService.findAll(query);
   }
 
@@ -47,8 +46,7 @@ export class ConcertController {
     return this.concertService.findOne(id);
   }
 
-  // Endpoint đọc số vé còn lại từ Redis — dùng bởi SWR client poll 5 giây
-  // Cache-Control: s-maxage=5 cho CDN/proxy hấp thụ thundering herd khi concert hot
+  // Serve cached ticket availability from Redis with 5s CDN caching
   @Public()
   @Get(':id/availability')
   @Header('Cache-Control', 'public, s-maxage=5, stale-while-revalidate=10')
@@ -114,8 +112,7 @@ export class ConcertController {
     return this.concertService.remove(id, req.user);
   }
 
-  // ─── Ticket Type CRUD ────────────────────────────────────────────────────────
-
+  // Ticket type CRUD endpoints
   @Post(':id/ticket-types')
   createTicketType(
     @Param('id') concertId: string,

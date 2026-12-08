@@ -7,12 +7,11 @@ import { SoldBar } from "./EventCards";
 
 interface Props {
   concertId: string;
-  // fallback từ Server Component (Postgres data) — hiển thị ngay khi SWR chưa load
-  // và làm backup khi SWR lỗi (backend down không crash UI)
+  // Server-rendered Postgres fallback to prevent flash and keep UI resilient
   fallbackTicketTypes: TicketType[];
 }
 
-// Mini skeleton row cho loading state
+// Loading skeleton row
 function SkeletonRow() {
   return (
     <div className="flex items-center justify-between bg-[#0a0a0a] border border-[#222] px-4 py-3 animate-pulse">
@@ -32,15 +31,12 @@ export default function TicketAvailability({
   concertId,
   fallbackTicketTypes,
 }: Props) {
-  // Poll mỗi 5 giây. Chỉ phần số vé thay đổi, không re-render toàn trang.
-  // fallbackData hiển thị ngay lập tức từ data Postgres (Server Component pass xuống)
-  // giúp tránh flash trắng khi SWR chưa load xong.
+  // Poll Redis availability every 5s without re-rendering the whole page
   const { data, error, isLoading } = useSWR<ConcertAvailability>(
     `/concerts/${concertId}/availability`,
     availabilityFetcher,
     {
       refreshInterval: 5000,
-      // Dùng Postgres data làm initial display — không bị flash khi SWR chưa load xong
       fallbackData: {
         concertId,
         updatedAt: new Date().toISOString(),
@@ -53,7 +49,7 @@ export default function TicketAvailability({
           soldOut: t.soldQuantity >= t.totalQuantity,
         })),
       },
-      // Không retry liên tục khi lỗi — giảm spam request khi backend down
+      // Cap retries to avoid spamming when backend is unavailable
       onErrorRetry: (error, _key, _config, revalidate, { retryCount }) => {
         if (retryCount >= 3) return;
         setTimeout(() => revalidate({ retryCount }), 10000);
@@ -61,7 +57,6 @@ export default function TicketAvailability({
     },
   );
 
-  // SWR đang fetch lần đầu và chưa có fallback, hiển thị skeleton trước
   if (isLoading && !data) {
     return (
       <div className="flex flex-col gap-2">
@@ -72,7 +67,6 @@ export default function TicketAvailability({
     );
   }
 
-  // SWR lỗi và không có fallback — tình huống hiếm
   if (error && !data) {
     return (
       <div className="text-sm text-gray-500 italic px-4 py-3 border border-[#222] bg-[#0a0a0a]">
@@ -83,7 +77,6 @@ export default function TicketAvailability({
 
   const ticketTypes = data?.ticketTypes ?? [];
 
-  // Tính sold percent dựa trên data real-time từ SWR
   const totalQty = ticketTypes.reduce((s, t) => s + t.totalQuantity, 0);
   const totalSold = ticketTypes.reduce(
     (s, t) => s + (t.totalQuantity - t.available),
@@ -94,19 +87,16 @@ export default function TicketAvailability({
 
   return (
     <div>
-      {/* Badge khi SWR lỗi nhưng vẫn có fallback data */}
       {error && data && (
         <div className="text-[10px] md:text-xs text-gray-500 italic mb-2 text-right">
           Đang cập nhật...
         </div>
       )}
 
-      {/* Overall sold bar — real-time từ Redis qua SWR */}
       <SoldBar pct={overallPct} />
 
       <div className="border-t border-[#333] my-5" />
 
-      {/* Danh sách loại vé với số vé real-time */}
       <div className="flex flex-col gap-2">
         {ticketTypes.map((t) => {
           const pct =
@@ -146,7 +136,7 @@ export default function TicketAvailability({
                 </div>
               </div>
               <div className="text-sm md:text-base font-black">
-                {/* Giá lấy từ fallbackTicketTypes vì availability response không trả price */}
+                {/* Read price from fallbackTicketTypes since availability omits price */}
                 {fmt(
                   fallbackTicketTypes.find((ft) => ft.id === t.id)?.price ?? 0,
                 )}

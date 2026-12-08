@@ -4,8 +4,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { TrendingCard } from './EventCards';
 import type { Concert } from '../../types';
 
-// TrendingScroller — cần "use client" vì dùng useRef để scroll ngang
-// Nhận concerts qua prop từ Server Component (page.tsx) — không tự fetch
+// Horizontal scroller receiving concerts from Server Component
 export default function TrendingScroller({ concerts }: { concerts: Concert[] }) {
   const trendRef = useRef<HTMLDivElement>(null);
   const D = { fontFamily: "'Barlow Condensed', sans-serif" };
@@ -27,7 +26,7 @@ export default function TrendingScroller({ concerts }: { concerts: Concert[] }) 
             TRENDING TUẦN NÀY
           </h2>
         </div>
-        {/* Scroll buttons — cần useRef, phải là Client Component */}
+        {/* Scroll controls */}
         <div className="flex gap-2">
           <button
             onClick={() =>

@@ -12,7 +12,7 @@ import { cleanPdfText } from '../ai-provider/utils/clean-pdf-text';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const pdfParse = require('pdf-parse');
 
-type PdfBioJobData = { concertId: string; pdfBuffer: string };
+type PdfBioJobData = { concertId: string; cleanText?: string; pdfBuffer?: string };
 
 @Processor('ticketbox.concert.ai-bio')
 export class AiBioProcessor extends WorkerHost {
@@ -24,15 +24,15 @@ export class AiBioProcessor extends WorkerHost {
   }
 
   async process(job: Job<PdfBioJobData>) {
-    const { concertId, pdfBuffer } = job.data;
+    const { concertId, cleanText: preExtracted, pdfBuffer } = job.data;
 
     try {
-      // pdf-parse v1: pdfParse(buffer) → { text }
-      const buffer = Buffer.from(pdfBuffer, 'base64');
-      const { text: rawText } = await pdfParse(buffer);
-      const cleanText = cleanPdfText(rawText);
-
-      console.log(`[AiBioProcessor] Extracted ${cleanText.length} chars for concert ${concertId}`);
+      let cleanText = preExtracted ?? '';
+      if (!cleanText && pdfBuffer) {
+        const buffer = Buffer.from(pdfBuffer, 'base64');
+        const { text: rawText } = await pdfParse(buffer);
+        cleanText = cleanPdfText(rawText);
+      }
 
       const description = await this.aiProvider.summarize(cleanText);
 
@@ -40,11 +40,12 @@ export class AiBioProcessor extends WorkerHost {
         description: description ?? '',
         aiStatus: description ? 'DONE' : 'FAILED',
       });
-
-      console.log(`[AiBioProcessor] Concert ${concertId} → ${description ? 'DONE' : 'FAILED'}`);
     } catch (error) {
-      console.error(`[AiBioProcessor] Job ${job.id} failed for concert ${concertId}:`, error);
-      await this.concertRepo.update(concertId, { aiStatus: 'FAILED' });
+      // Only mark FAILED on the final retry attempt so UI reflects ongoing retries
+      const maxAttempts = job.opts.attempts ?? 1;
+      if (job.attemptsMade + 1 >= maxAttempts) {
+        await this.concertRepo.update(concertId, { aiStatus: 'FAILED' });
+      }
       throw error;
     }
   }

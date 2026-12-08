@@ -18,7 +18,6 @@ const NAV_ITEMS = [
   { href: '/admin/guests', label: 'Khách mời VIP', icon: Users, exact: false },
   { href: '/admin/users', label: 'Người dùng', icon: UserCheck, exact: false },
   { href: '/admin/ai-bio', label: 'AI Artist Bio', icon: Brain, exact: false },
-  // { href: '/admin/checkin', label: 'Soát vé', icon: QrCode, exact: false },
 ];
 
 export default function AdminSidebar() {
@@ -31,7 +30,7 @@ export default function AdminSidebar() {
 
   return (
     <aside className="h-screen w-64 border-r border-gray-200 bg-white flex flex-col">
-      {/* Logo — match Figma exactly: plain text, no icon box */}
+      {/* Sidebar brand logo */}
       <div className="p-6 border-b border-gray-200">
         <Link
           href="/"

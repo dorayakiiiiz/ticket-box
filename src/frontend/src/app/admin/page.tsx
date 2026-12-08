@@ -66,6 +66,12 @@ export default function AdminDashboard() {
         </p>
       </div>
 
+      {error && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 text-sm font-medium">
+          {error}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <AdminStatCard title="Tổng doanh thu" value={stats ? `${formatCurrencyShort(stats.totalRevenue)} đ` : '--'} icon={<DollarSign size={20} />} />
         <AdminStatCard title="Vé đã bán" value={stats ? fmt(stats.totalTicketsSold) : '--'} icon={<Ticket size={20} />} />

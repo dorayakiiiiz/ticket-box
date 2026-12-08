@@ -40,11 +40,6 @@ export default function Footer() {
         </div>
         <div className="border-t border-[#222] pt-6 flex flex-col md:flex-row items-center justify-between gap-4">
           <p className="text-[11px] md:text-xs text-gray-500">© 2026 TicketZ. Bảo lưu mọi quyền.</p>
-          {/* <div className="flex gap-4 text-[11px] md:text-xs text-gray-500">
-            {["Facebook", "Instagram", "TikTok", "YouTube"].map(s => (
-              <a key={s} href="#" className="hover:text-white transition-colors">{s}</a>
-            ))}
-          </div> */}
           <div className="flex items-center gap-1.5 text-[11px] md:text-xs text-[#CCFF00]">
             From HCMUS with love <Heart size={14} className="text-red-500 fill-red-500" />
           </div>

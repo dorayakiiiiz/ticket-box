@@ -1,14 +1,9 @@
-import { IsNotEmpty, IsString, IsEnum } from 'class-validator';
+import { IsNotEmpty, IsString, IsEnum, IsUUID, IsEmail } from 'class-validator';
 import { PaymentMethod } from '../../entities/order.entity';
 
-/**
- * DTO cho POST /payment/create-url
- *
- * Client gửi lên orderId (UUID từ Phase 3) và paymentMethod (VNPAY/MOMO)
- * để backend tạo link thanh toán tương ứng và redirect user sang cổng
- */
+// Request body DTO for POST /payment/create-url
 export class CreatePaymentDto {
-  @IsString()
+  @IsUUID('4', { message: 'orderId phải là UUID hợp lệ' })
   @IsNotEmpty({ message: 'orderId không được để trống' })
   orderId: string;
 
@@ -22,7 +17,7 @@ export class CreatePaymentDto {
   @IsNotEmpty({ message: 'Tên người nhận vé không được để trống' })
   guestName: string;
 
-  @IsString()
+  @IsEmail({}, { message: 'Email người nhận vé không hợp lệ' })
   @IsNotEmpty({ message: 'Email người nhận vé không được để trống' })
   guestEmail: string;
 

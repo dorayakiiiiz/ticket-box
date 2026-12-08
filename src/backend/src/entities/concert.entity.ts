@@ -9,7 +9,7 @@ export enum ConcertStatus {
 }
 
 @Entity('concerts')
-// Index phục vụ cho Cronjob nhắc nhở sự kiện trước 24h
+// Index for the 24h pre-event reminder cron job
 @Index(['status', 'isReminded', 'date'])
 export class Concert {
   @PrimaryGeneratedColumn('uuid')
@@ -45,7 +45,7 @@ export class Concert {
   @Column({ type: 'enum', enum: ConcertStatus, default: ConcertStatus.UPCOMING })
   status: ConcertStatus;
 
-  // IDLE | PROCESSING | DONE | FAILED — track trạng thái job AI
+  // AI bio job status: IDLE | PROCESSING | DONE | FAILED
   @Column({ default: 'IDLE' })
   aiStatus: string;
 

@@ -8,7 +8,7 @@ interface Props {
   openTime?: string;
 }
 
-// BookingButton — Client Component nhỏ, chỉ cần router.push()
+// Client component isolated for auth check and router.push()
 export default function BookingButton({ concertId, openTime }: Props) {
   const router = useRouter();
   const { isAuthenticated, openAuthModal } = useAuthStore();

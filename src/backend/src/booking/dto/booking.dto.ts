@@ -1,13 +1,8 @@
-import { IsString, IsNotEmpty, IsInt, Min, Max } from 'class-validator';
+import { IsUUID, IsNotEmpty, IsInt, Min, Max } from 'class-validator';
 
-/**
- * DTO cho POST /booking — validate input trước khi xử lý
- *
- * ticketTypeId: UUID loại vé (SVIP, VIP, GA, v.v.)
- * quantity: số vé muốn mua (tối thiểu 1, tối đa 10)
- */
+// Request body DTO for POST /booking
 export class CreateBookingDto {
-  @IsString()
+  @IsUUID('4', { message: 'ticketTypeId phải là UUID hợp lệ' })
   @IsNotEmpty({ message: 'ticketTypeId không được để trống' })
   ticketTypeId: string;
 

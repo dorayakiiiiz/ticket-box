@@ -31,7 +31,7 @@ export class NodemailerStrategy implements IMailStrategy {
       return true;
     } catch (error) {
       this.logger.error({ err: error }, `Nodemailer: Failed to send email to ${to}`);
-      return false;
+      throw error;
     }
   }
 }

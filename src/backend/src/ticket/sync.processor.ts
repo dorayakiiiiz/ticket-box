@@ -30,6 +30,11 @@ export class SyncCheckinProcessor extends WorkerHost {
     this.logger.info(`Processing batch sync: ${items.length} items`);
 
     for (const item of items) {
+      if (!item?.ticketId) {
+        notFound++;
+        this.logger.warn('Skipping ticket sync item with missing ticketId');
+        continue;
+      }
       try {
         await this.dataSource.transaction(async (manager) => {
           const ticket = await manager.findOne(Ticket, {

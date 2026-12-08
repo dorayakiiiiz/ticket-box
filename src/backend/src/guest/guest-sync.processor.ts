@@ -10,7 +10,7 @@ interface BatchSyncGuestJobData {
   syncedAt: string;
 }
 
-@Processor('ticketbox.sync-checkins')
+@Processor('ticketbox.sync-guest-checkins')
 export class GuestSyncProcessor extends WorkerHost {
   constructor(
     @InjectPinoLogger(GuestSyncProcessor.name)
@@ -30,6 +30,11 @@ export class GuestSyncProcessor extends WorkerHost {
     this.logger.info(`Processing guest batch sync: ${items.length} items`);
 
     for (const item of items) {
+      if (!item?.guestId) {
+        notFound++;
+        this.logger.warn('Skipping guest sync item with missing guestId');
+        continue;
+      }
       try {
         await this.dataSource.transaction(async (manager) => {
           const guest = await manager.findOne(Guest, {

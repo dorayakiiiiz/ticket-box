@@ -21,16 +21,17 @@ import { CreateConcertDto, UpdateConcertDto } from './dto/concert.dto';
 import { CreateTicketTypeDto, UpdateTicketTypeDto } from './dto/ticket-type.dto';
 import { InjectRedis } from '@nestjs-modules/ioredis';
 import { StorageService } from '../storage/storage.service';
+import { cleanPdfText } from '../ai-provider/utils/clean-pdf-text';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const pdfParse = require('pdf-parse');
 
 const AI_BIO_QUEUE = 'ticketbox.concert.ai-bio';
 
-
-// Key pattern cho Redis, dùng chung với Phase 3 (booking)
-// ticket_type:{id}:available — số vé còn lại của loại vé tương ứng
+// Redis key holding remaining stock for a ticket type
 const redisKey = (ticketTypeId: string) => `ticket_type:${ticketTypeId}:available`;
 
-// Config map: ánh xạ type → bucket Supabase + column DB
-// Tập trung tại 1 chỗ — thêm loại ảnh mới chỉ cần thêm 1 entry
+// Maps image upload type to its Supabase bucket and Concert column
 const IMAGE_CONFIG = {
   cover:   { bucket: 'cover-images', prefix: 'cover',    dbField: 'coverImageUrl'   as const },
   seatMap: { bucket: 'seat-maps',    prefix: 'seat-map', dbField: 'seatMapImageUrl' as const },
@@ -53,11 +54,10 @@ export class ConcertService implements OnApplicationBootstrap {
   ) {}
 
 
-  // Hàm tính toán số lượng vé thực tế từ DB bao gồm cả vé đang bị giam (PENDING)
+  // Calculate remaining stock from DB including unexpired PENDING orders (15m window)
   private async calculateAvailableFromDB(ticketType: TicketType): Promise<number> {
-    const expirationThreshold = new Date(Date.now() - 15 * 60 * 1000); // 15 phút
-    
-    // Tìm các đơn hàng PENDING chưa hết hạn của loại vé này
+    const expirationThreshold = new Date(Date.now() - 15 * 60 * 1000);
+
     const pendingOrders = await this.orderRepo.find({
       where: {
         ticketType: { id: ticketType.id },
@@ -66,18 +66,11 @@ export class ConcertService implements OnApplicationBootstrap {
       },
     });
 
-    // Tính tổng số lượng vé đang bị giam
     const pendingQuantity = pendingOrders.reduce((sum, order) => sum + order.quantity, 0);
-
-    // Tính số vé còn lại: Tổng - Đã bán (PAID) - Đang giam (PENDING)
     return ticketType.totalQuantity - ticketType.soldQuantity - pendingQuantity;
   }
 
-  // ─── Lifecycle Hook ──────────────────────────────────────────────────────────
-
-  // Khi NestJS khởi động, seed Redis với toàn bộ TicketType từ Postgres
-  // Seed Redis khi server khởi động để tránh cold miss lần đầu tiên
-  // Dùng SET NX (SET if Not eXists) để không ghi đè giá trị đang live
+  // Warm Redis inventory on startup using SET NX to preserve live counters
   async onApplicationBootstrap() {
     try {
       const types = await this.ticketTypeRepo.find();
@@ -85,29 +78,22 @@ export class ConcertService implements OnApplicationBootstrap {
 
       const pipeline = this.redis.pipeline();
       for (const t of types) {
-        // [FIXED] Tính vé bằng hàm chính xác để tránh Overselling
         const available = await this.calculateAvailableFromDB(t);
-        
-        // SET NX: chỉ set nếu key chưa tồn tại — không overwrite data đang live
         pipeline.set(redisKey(t.id), available, 'NX');
       }
       await pipeline.exec();
 
       this.logger.info(`Redis warm-up: ${types.length} ticket type(s) seeded`);
     } catch (err) {
-      // Warm-up thất bại không được block server start — chỉ log warn
-      // Availability endpoint có fallback về Postgres khi Redis miss
+      // Do not block startup on warm-up failure; availability endpoint falls back to Postgres
       this.logger.warn({ err }, 'Redis warm-up failed — will fallback on demand');
     }
   }
 
-  // ─── CRUD ────────────────────────────────────────────────────────────────────
-
-  // Trả paginated khi có page/limit, trả hết khi không — backward compatible với public ISR
+  // Return paginated concerts when page/limit are provided, or full list for ISR pages
   async findAll(options?: { page?: number; limit?: number; search?: string; status?: string; city?: string }) {
     const { page, limit, search, status, city } = options || {};
 
-    // Public page (ISR) gọi không truyền params → trả toàn bộ
     if (!page || !limit) {
       return this.concertRepo.find({ relations: { ticketTypes: true } });
     }
@@ -125,12 +111,10 @@ export class ConcertService implements OnApplicationBootstrap {
       );
     }
 
-    // Lọc theo trạng thái — khớp chính xác enum
     if (status) {
       qb.andWhere('concert.status = :status', { status });
     }
 
-    // Lọc theo thành phố — ILIKE để không phân biệt hoa/thường
     if (city) {
       qb.andWhere('concert.city ILIKE :city', { city: `%${city}%` });
     }
@@ -173,28 +157,44 @@ export class ConcertService implements OnApplicationBootstrap {
 
     const concert = await this.findOne(id);
 
-    // Chặn upload trùng — tránh race condition 2 worker chạy song song
+    // Prevent concurrent AI bio jobs for the same concert
     if (concert.aiStatus === 'PROCESSING') {
       throw new ConflictException('AI Bio đang được xử lý, vui lòng chờ');
     }
 
+    // Extract and clean text (<= 8KB) before queueing to keep Redis payloads small
+    let cleanText: string;
+    try {
+      const { text: rawText } = await pdfParse(file.buffer);
+      cleanText = cleanPdfText(rawText);
+    } catch (err) {
+      this.logger.warn({ err, concertId: id }, 'Failed to parse uploaded PDF');
+      throw new BadRequestException('Không thể đọc nội dung file PDF. Vui lòng kiểm tra lại file.');
+    }
+
     await this.concertRepo.update(id, { aiStatus: 'PROCESSING' });
 
-    await this.aiBioQueue.add(
-      'process-pdf-bio',
-      { concertId: id, pdfBuffer: file.buffer.toString('base64') },
-      {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 3000 },
-        removeOnComplete: true,
-        removeOnFail: { count: 100 }, // Giữ tối đa 100 failed jobs để debug
-      },
-    );
+    try {
+      await this.aiBioQueue.add(
+        'process-pdf-bio',
+        { concertId: id, cleanText },
+        {
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 3000 },
+          removeOnComplete: true,
+          removeOnFail: { count: 100 },
+        },
+      );
+    } catch (err) {
+      // Revert to IDLE on enqueue failure so the concert is not stuck in PROCESSING
+      await this.concertRepo.update(id, { aiStatus: 'IDLE' });
+      throw err;
+    }
 
     return { message: 'AI Bio đang được xử lý' };
   }
 
-  // Reset status kẹt PROCESSING → IDLE để upload lại
+  // Reset stuck PROCESSING or FAILED AI bio status back to IDLE
   async resetBioStatus(id: string, user: { id: string; role: UserRole }) {
     if (user.role !== UserRole.ORGANIZER) {
       throw new ForbiddenException('Chỉ ban tổ chức mới có quyền thao tác');
@@ -207,13 +207,7 @@ export class ConcertService implements OnApplicationBootstrap {
     return { message: 'Đã reset AI Bio status' };
   }
 
-  // ─── Image Uploads ────────────────────────────────────────────────────────────
-
-  /**
-   * Hàm upload ảnh duy nhất dùng chung cho cover và seat map.
-   * - Garbage Collection: xóa file cũ trên Supabase trước khi lưu URL mới.
-   * - Ưu tiên delete best-effort: nếu delete thất bại, vẫn tiếp tục upload ảnh mới.
-   */
+  // Upload cover or seat map image, update DB first, then garbage-collect the old file
   async uploadImage(
     id: string,
     file: Express.Multer.File,
@@ -226,25 +220,29 @@ export class ConcertService implements OnApplicationBootstrap {
 
     const concert = await this.findOne(id);
     const cfg = IMAGE_CONFIG[type];
-
-    // ── Garbage Collection ────────────────────────────────────────────────────
-    // Lấy URL cũ từ DB, nếu có thì xóa file cũ trên Supabase trước khi upload mới
     const oldUrl = concert[cfg.dbField] as string | null;
-    if (oldUrl) {
+
+    // Derive extension from MIME allowlist instead of trusting client filename
+    const mimeToExt: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+    };
+    const ext = mimeToExt[file.mimetype] || 'jpg';
+    const fileName = `${cfg.prefix}_${id}_${Date.now()}.${ext}`;
+
+    const imageUrl = await this.storageService.uploadImage(cfg.bucket, fileName, file);
+    await this.concertRepo.update(id, { [cfg.dbField]: imageUrl });
+
+    if (oldUrl && oldUrl !== imageUrl) {
       try {
         await this.storageService.deleteImage(cfg.bucket, oldUrl);
       } catch (err) {
-        // Best-effort: log warning nhưng không block upload ảnh mới
         this.logger.warn({ err, oldUrl, type }, 'GC: failed to delete old image — continuing');
       }
     }
-    // ─────────────────────────────────────────────────────────────────────────
 
-    const ext = file.originalname.split('.').pop() || 'jpg';
-    const fileName = `${cfg.prefix}_${id}_${Date.now()}.${ext}`;
-    const imageUrl = await this.storageService.uploadImage(cfg.bucket, fileName, file);
-
-    await this.concertRepo.update(id, { [cfg.dbField]: imageUrl });
     this.logger.info({ concertId: id, type, imageUrl }, 'Image uploaded');
     return { imageUrl };
   }
@@ -255,12 +253,10 @@ export class ConcertService implements OnApplicationBootstrap {
       throw new ForbiddenException('Chỉ ban tổ chức mới có quyền xóa concert');
     }
     const concert = await this.findOne(id);
-    
-    // [FIXED] Dùng softRemove thay vì remove cứng để bảo vệ dữ liệu tài chính (Order, Ticket)
+
+    // Soft-delete concert to preserve historical order and ticket records
     await this.concertRepo.softRemove(concert);
   }
-
-  // ─── Ticket Type CRUD ────────────────────────────────────────────────────────
 
   async createTicketType(
     concertId: string,
@@ -270,12 +266,11 @@ export class ConcertService implements OnApplicationBootstrap {
     if (user.role !== UserRole.ORGANIZER) {
       throw new ForbiddenException('Chỉ ban tổ chức mới có quyền thêm loại vé');
     }
-    const concert = await this.findOne(concertId); // 404 nếu concert không tồn tại
+    const concert = await this.findOne(concertId);
 
     const ticketType = this.ticketTypeRepo.create({ ...dto, concert });
     const saved = await this.ticketTypeRepo.save(ticketType);
 
-    // Seed Redis ngay — nhất quán với onApplicationBootstrap
     await this.redis.set(redisKey(saved.id), dto.totalQuantity);
     this.logger.info(`Created ticket type ${saved.id} for concert ${concertId}, seeded Redis = ${dto.totalQuantity}`);
 
@@ -297,18 +292,35 @@ export class ConcertService implements OnApplicationBootstrap {
     });
     if (!ticketType) throw new NotFoundException('Loại vé không tồn tại');
 
-    // Guard: không được giảm totalQuantity xuống dưới số đã bán
-    if (dto.totalQuantity !== undefined && dto.totalQuantity < ticketType.soldQuantity) {
-      throw new BadRequestException(
-        `Không thể giảm số lượng xuống ${dto.totalQuantity} vì đã bán ${ticketType.soldQuantity} vé`,
-      );
+    // Prevent reducing totalQuantity below sold + unexpired pending tickets
+    if (dto.totalQuantity !== undefined) {
+      const expirationThreshold = new Date(Date.now() - 15 * 60 * 1000);
+      const pendingOrders = await this.orderRepo.find({
+        where: {
+          ticketType: { id: typeId },
+          status: OrderStatus.PENDING,
+          createdAt: MoreThan(expirationThreshold),
+        },
+        select: { id: true, quantity: true },
+      });
+      const pendingQty = pendingOrders.reduce((sum, o) => sum + o.quantity, 0);
+      const committed = ticketType.soldQuantity + pendingQty;
+      if (dto.totalQuantity < committed) {
+        throw new BadRequestException(
+          `Không thể giảm số lượng xuống ${dto.totalQuantity} vì đã có ${committed} vé đã bán/đang giữ chỗ`,
+        );
+      }
     }
 
-    // Sync Redis nếu totalQuantity thay đổi: dùng INCRBY để giữ đồng bộ với booking flow
+    // Apply delta to Redis only if the key already exists
     if (dto.totalQuantity !== undefined && dto.totalQuantity !== ticketType.totalQuantity) {
       const delta = dto.totalQuantity - ticketType.totalQuantity;
-      await this.redis.incrby(redisKey(typeId), delta);
-      this.logger.info(`Updated ticket type ${typeId} totalQuantity delta=${delta}, Redis synced`);
+      const key = redisKey(typeId);
+      const exists = await this.redis.exists(key);
+      if (exists) {
+        await this.redis.incrby(key, delta);
+        this.logger.info(`Updated ticket type ${typeId} totalQuantity delta=${delta}, Redis synced`);
+      }
     }
 
     await this.ticketTypeRepo.update(typeId, dto);
@@ -329,7 +341,6 @@ export class ConcertService implements OnApplicationBootstrap {
     });
     if (!ticketType) throw new NotFoundException('Loại vé không tồn tại');
 
-    // Guard: chặn xóa nếu còn Order PAID hoặc PENDING chưa hết hạn
     const activeOrderCount = await this.orderRepo.count({
       where: [
         { ticketType: { id: typeId }, status: OrderStatus.PAID },
@@ -342,32 +353,26 @@ export class ConcertService implements OnApplicationBootstrap {
       );
     }
 
-    // Xóa Redis key trước để đảm bảo availability endpoint không trả stale data
     await this.redis.del(redisKey(typeId));
     await this.ticketTypeRepo.remove(ticketType);
     this.logger.info(`Removed ticket type ${typeId} from concert ${concertId}`);
   }
 
-  // ─── Availability (đọc từ Redis, fallback Postgres) ──────────────────────────
-
-  // Public endpoint, dùng bởi SWR client poll 5 giây.
-  // Ưu tiên đọc Redis vì nhanh (O(1)), nếu cache miss thì fallback về Postgres và tự SET lại Redis.
+  // Read live ticket availability from Redis and warm from Postgres on cache miss
   async getAvailability(concertId: string) {
     const concert = await this.findOne(concertId);
 
     const ticketTypes = await Promise.all(
       concert.ticketTypes.map(async (t) => {
-        // Đọc từ Redis trước
         const raw = await this.redis.get(redisKey(t.id));
 
         let available: number;
         if (raw !== null) {
           available = parseInt(raw, 10);
         } else {
-          // Cold miss — tính từ Postgres và SET Redis để warm cache
-          // [FIXED] Tính vé bằng hàm chính xác để tránh Overselling
-          available = await this.calculateAvailableFromDB(t);
-          await this.redis.set(redisKey(t.id), available);
+          // Warm missing key using SET NX to avoid overwriting concurrent bookings
+          available = Math.max(0, await this.calculateAvailableFromDB(t));
+          await this.redis.set(redisKey(t.id), available, 'NX');
           this.logger.debug(`Cache miss: warmed ticket_type:${t.id}:available = ${available}`);
         }
 

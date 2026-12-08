@@ -1,8 +1,8 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { Menu, X, Sparkles, Search, Ticket, Settings, LogOut } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import AuthModal from "../auth/AuthModal";
 import { useAuthStore } from "../../stores/authStore";
 import { authService } from "../../services/authService";
@@ -13,6 +13,7 @@ export default function Navbar() {
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const router = useRouter();
+  const pathname = usePathname();
   
   const { user, isAuthenticated, initialize, logout, isAuthModalOpen, openAuthModal, closeAuthModal } = useAuthStore();
   const D = { fontFamily: "'Barlow Condensed', sans-serif" };
@@ -30,11 +31,12 @@ export default function Navbar() {
     return () => clearTimeout(handler);
   }, [searchQuery]);
 
+  // Auto-navigate only on /search so typing never hijacks checkout or booking routes
   useEffect(() => {
-    if (debouncedSearch.trim()) {
-      router.push(`/search?q=${encodeURIComponent(debouncedSearch.trim())}`);
+    if (pathname === "/search" && debouncedSearch.trim()) {
+      router.replace(`/search?q=${encodeURIComponent(debouncedSearch.trim())}`);
     }
-  }, [debouncedSearch, router]);
+  }, [debouncedSearch, pathname, router]);
 
   function handleSearch(e: React.FormEvent) {
     e.preventDefault();

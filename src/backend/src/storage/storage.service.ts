@@ -6,28 +6,25 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 @Injectable()
 export class StorageService {
   private readonly supabase: SupabaseClient;
+  private readonly verifiedBuckets = new Set<string>();
 
   constructor(
     @InjectPinoLogger(StorageService.name)
     private readonly logger: PinoLogger,
     private readonly configService: ConfigService,
   ) {
-    // Khởi tạo Supabase client 1 lần duy nhất (singleton), tái sử dụng cho mọi request
+    // Reuse a single Supabase client instance across requests
     const supabaseUrl = configService.getOrThrow<string>('SUPABASE_URL');
     const supabaseKey = configService.getOrThrow<string>('SUPABASE_SECRET_KEY');
     this.supabase = createClient(supabaseUrl, supabaseKey, {
       global: {
-        // Đảm bảo mọi request (kể cả Storage delete) đều gửi đúng Authorization header
+        // Forward service key header for Storage delete operations
         headers: { Authorization: `Bearer ${supabaseKey}` },
       },
     });
   }
 
-  /**
-   * Upload buffer lên Supabase Storage.
-   * Tự tạo bucket nếu chưa tồn tại (idempotent).
-   * Trả về public CDN URL của file đã upload.
-   */
+  // Upload image buffer to Supabase Storage and return its public CDN URL
   async uploadImage(
     bucket: string,
     fileName: string,
@@ -56,13 +53,8 @@ export class StorageService {
     return urlData.publicUrl;
   }
 
-  /**
-   * Xóa file trên Supabase theo public URL.
-   * Best-effort: không throw nếu file không tồn tại hoặc URL không hợp lệ.
-   */
+  // Best-effort delete of an old image from Supabase Storage by its public URL
   async deleteImage(bucket: string, publicUrl: string): Promise<void> {
-    // Lấy fileName từ URL pattern:
-    // "https://xxx.supabase.co/storage/v1/object/public/{bucket}/{fileName}"
     const marker = `/storage/v1/object/public/${bucket}/`;
     const markerIdx = publicUrl.indexOf(marker);
     if (markerIdx === -1) {
@@ -82,7 +74,7 @@ export class StorageService {
       .from(bucket)
       .remove([fileName]);
     if (error) {
-      // Không throw — log warning để trace, không block upload ảnh mới
+      // Log warning without blocking new image upload
       this.logger.warn(
         { error, bucket, fileName },
         'GC: failed to delete old image',
@@ -95,8 +87,9 @@ export class StorageService {
     }
   }
 
-  /** Tạo bucket nếu chưa tồn tại (idempotent). */
+  // Ensure target bucket exists, caching verified bucket names to avoid repeated HTTP calls
   private async ensureBucket(bucket: string): Promise<void> {
+    if (this.verifiedBuckets.has(bucket)) return;
     const { data: existingBucket } =
       await this.supabase.storage.getBucket(bucket);
     if (!existingBucket) {
@@ -121,5 +114,6 @@ export class StorageService {
         throw new InternalServerErrorException('Không thể tạo bucket storage');
       }
     }
+    this.verifiedBuckets.add(bucket);
   }
 }

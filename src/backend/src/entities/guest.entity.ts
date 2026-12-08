@@ -1,7 +1,8 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 import { Concert } from './concert.entity';
 
 @Entity('guests')
+@Index(['concert', 'updatedAt'])
 export class Guest {
   @PrimaryGeneratedColumn('uuid')
   id: string;

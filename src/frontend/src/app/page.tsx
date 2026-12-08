@@ -1,20 +1,14 @@
-// Server Component — không có "use client"
-// Dùng ISR: fetch danh sách concert từ backend, revalidate mỗi 60 giây
-// Next.js build trang thành HTML tĩnh và cache lại ở server.
-// Mọi user đều nhận từ cache, không gọi DB mỗi request.
-// Sau 60 giây, Next.js tự rebuild lại trong nền nếu có dữ liệu mới.
+// ISR Server Component revalidated every 60 seconds
 import Link from "next/link";
-import { ArrowRight, Ticket, Play } from "lucide-react";
+import { ArrowRight, Ticket } from "lucide-react";
 import HeroCarousel from "@/components/concert/HeroCarousel";
 import { SmallCard, FeaturedCard } from "@/components/concert/EventCards";
 import TickerBanner from "@/components/concert/TickerBanner";
-import { getAllConcerts, getMinPrice, formatConcertDate } from "@/services/concertService";
-import { fmt } from "@/utils/format";
-import type { Concert } from "@/types";
+import { getAllConcerts } from "@/services/concertService";
 
 
 export default async function HomePage() {
-  // Data được fetch server-side, cache theo ISR
+  // Server-side ISR fetch
   const concerts = await getAllConcerts();
 
   const featured = concerts[0];
@@ -24,14 +18,11 @@ export default async function HomePage() {
   return (
     <>
       <div className="-mt-14">
-        {/* HeroCarousel nhận concerts qua prop — không tự fetch */}
         <HeroCarousel concerts={concerts} />
       </div>
 
-      {/* Ticker — Client Component, nhận concerts qua prop */}
       <TickerBanner concerts={concerts} />
 
-      {/* Events section */}
       <section className="max-w-[1400px] mx-auto px-6 md:px-12 pt-16 pb-8">
         <div className="flex items-end justify-between mb-6">
           <div>
@@ -54,7 +45,6 @@ export default async function HomePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {featured && (
               <div className="lg:col-span-1 lg:row-span-2">
-                {/* EventCards không có "use client", render được hoàn toàn ở server */}
                 <FeaturedCard concert={featured} />
               </div>
             )}
@@ -64,12 +54,11 @@ export default async function HomePage() {
           </div>
         ) : (
           <div className="py-20 text-center text-gray-500 text-sm md:text-base">
-            Đang tải sự kiện...
+            Hiện chưa có sự kiện nào đang mở bán.
           </div>
         )}
       </section>
 
-      {/* Promo — static, render server-side */}
       <section className="relative overflow-hidden mt-12">
         <img
           src="https://images.unsplash.com/photo-1563841930606-67e2bce48b78?w=1800&h=600&fit=crop&auto=format"
@@ -101,7 +90,7 @@ export default async function HomePage() {
             </p>
           </div>
           <div className="flex flex-col gap-3 shrink-0">
-            <Link href="/" className="border border-white/30 text-white font-semibold uppercase tracking-[0.12em] text-xs md:text-sm px-10 py-4 hover:border-white transition-colors flex items-center gap-2 justify-center">
+            <Link href="/search" className="border border-white/30 text-white font-semibold uppercase tracking-[0.12em] text-xs md:text-sm px-10 py-4 hover:border-white transition-colors flex items-center gap-2 justify-center">
               ĐẶT VÉ NGAY <ArrowRight size={14} />
             </Link>
           </div>

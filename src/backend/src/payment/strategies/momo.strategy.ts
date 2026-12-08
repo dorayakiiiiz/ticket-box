@@ -8,21 +8,7 @@ import { PaymentStrategy } from './payment-strategy.interface';
 import { Order } from '../../entities/order.entity';
 import { v4 as uuidv4 } from 'uuid';
 
-/**
- * MomoStrategy — Cổng thanh toán MoMo (Sandbox)
- *
- * Implement PaymentStrategy theo tài liệu MoMo:
- * - Tạo URL thanh toán: ghép rawSignature → HMAC-SHA256 → POST sang MoMo API → lấy payUrl
- * - Xác thực Webhook (IPN): tái tạo rawSignature từ body → hash → so sánh signature
- *
- * Khác biệt chính so với VNPAY:
- * - MoMo dùng HTTP POST (không phải redirect URL với query params)
- * - MoMo dùng HMAC-SHA256 (VNPAY dùng SHA512)
- * - MoMo trả về payUrl trong response JSON (VNPAY trả URL trực tiếp từ params)
- *
- * Circuit Breaker (Opossum) bảo vệ hàm gọi MoMo API:
- * - Timeout 5s, Error threshold 50%, Reset timeout 30s
- */
+// MoMo Sandbox strategy wrapped with an opossum circuit breaker
 @Injectable()
 export class MomoStrategy implements PaymentStrategy {
   private breaker: CircuitBreaker;
@@ -60,38 +46,26 @@ export class MomoStrategy implements PaymentStrategy {
     );
   }
 
-  /**
-   * Tạo URL thanh toán MoMo — được gọi qua Circuit Breaker
-   */
   async createPaymentUrl(order: Order, ipAddress: string): Promise<string> {
     return this.breaker.fire(order, ipAddress) as Promise<string>;
   }
 
-  /**
-   * Hàm cốt lõi tạo URL — chạy bên trong Circuit Breaker
-   *
-   * Tuân thủ quy trình MoMo Sandbox:
-   * 1. Ghép rawSignature theo thứ tự bắt buộc (accessKey, amount, ...)
-   * 2. Hash HMAC-SHA256 với secretKey
-   * 3. POST request sang MoMo API chứa payload + signature
-   * 4. MoMo trả về JSON chứa payUrl → redirect user sang đó
-   */
+  // Request a MoMo payUrl over HTTPS POST signed with HMAC-SHA256
   private async generatePaymentUrl(order: Order, _ipAddress: string): Promise<string> {
     const partnerCode = this.configService.get<string>('MOMO_PARTNER_CODE') || '';
     const accessKey = this.configService.get<string>('MOMO_ACCESS_KEY') || '';
     const secretKey = this.configService.get<string>('MOMO_SECRET_KEY') || '';
     const momoApiUrl = this.configService.get<string>('MOMO_API_URL') || '';
-    const returnUrl = this.configService.get<string>('VNPay_RETURN_URL') || ''; // Dùng chung return URL
+    const returnUrl = this.configService.get<string>('VNPay_RETURN_URL') || '';
 
     const requestId = uuidv4();
     const orderId = order.orderCode;
     const amount = Math.round(Number(order.totalAmount));
     const orderInfo = `Thanh toan don hang ${order.orderCode}`;
     const redirectUrl = returnUrl;
-    const ipnUrl = `${this.configService.get<string>('BACKEND_URL', 'http://localhost:3001')}/payment/momo-ipn`;
+    const ipnUrl = `${this.configService.get<string>('BACKEND_URL', 'http://localhost:8080')}/payment/momo-ipn`;
     const extraData = '';
     const requestType = 'payWithATM';
-    // Ghép rawSignature theo đúng thứ tự MoMo yêu cầu 
     const rawSignature =
       `accessKey=${accessKey}` +
       `&amount=${amount}` +
@@ -104,7 +78,6 @@ export class MomoStrategy implements PaymentStrategy {
       `&requestId=${requestId}` +
       `&requestType=${requestType}`;
 
-    // Hash HMAC-SHA256 với secretKey (MoMo dùng SHA256, VNPAY dùng SHA512)
     const signature = crypto
       .createHmac('sha256', secretKey)
       .update(rawSignature)
@@ -126,7 +99,6 @@ export class MomoStrategy implements PaymentStrategy {
       signature,
     });
 
-    // Gọi HTTP POST sang MoMo API bằng native https (không cần thêm dependency)
     const momoResponse = await this.postToMomo(momoApiUrl, requestBody);
 
     if (momoResponse.resultCode !== 0) {
@@ -143,14 +115,7 @@ export class MomoStrategy implements PaymentStrategy {
     return momoResponse.payUrl;
   }
 
-  /**
-   * Gửi HTTP POST request sang MoMo API
-   * Dùng native https module để tránh thêm dependency (axios/got)
-   *
-   * @param apiUrl - URL API MoMo (sandbox hoặc production)
-   * @param body - JSON string chứa payload đã ký
-   * @returns Response JSON từ MoMo
-   */
+  // Send JSON POST request to MoMo API with a 5s socket timeout
   private postToMomo(apiUrl: string, body: string): Promise<any> {
     return new Promise((resolve, reject) => {
       const url = new URL(apiUrl);
@@ -177,29 +142,19 @@ export class MomoStrategy implements PaymentStrategy {
         });
       });
 
+      req.setTimeout(5000, () => {
+        req.destroy(new Error('MoMo API request timed out after 5000ms'));
+      });
       req.on('error', (err) => reject(err));
       req.write(body);
       req.end();
     });
   }
 
-  /**
-   * Xác thực chữ ký Webhook (IPN) từ MoMo
-   *
-   * MoMo gửi POST body kèm signature. Ta phải:
-   * 1. Ghép rawSignature từ các trường trong body theo thứ tự bắt buộc
-   * 2. Hash HMAC-SHA256 với secretKey
-   * 3. So sánh hash với signature nhận được
-   *
-   * LUẬT MOMO: Thứ tự các trường khi ghép chuỗi PHẢI CHÍNH XÁC 100%.
-   * Thiếu 1 trường hoặc đổi chỗ 2 trường → lệch hash ngay lập tức.
-   *
-   * @param payload - Body JSON từ MoMo gửi về
-   * @returns true nếu chữ ký hợp lệ
-   */
+  // Verify MoMo IPN HMAC-SHA256 signature in constant time
   verifyWebhookSignature(payload: Record<string, any>): boolean {
-    const secretKey = this.configService.get<string>('MOMO_SECRET_KEY') || '';
-    const accessKey = this.configService.get<string>('MOMO_ACCESS_KEY') || '';
+    const secretKey = this.configService.get<string>('MOMO_SECRET_KEY');
+    const accessKey = this.configService.get<string>('MOMO_ACCESS_KEY');
 
     const {
       signature,
@@ -217,7 +172,11 @@ export class MomoStrategy implements PaymentStrategy {
       transId,
     } = payload;
 
-    // Ghép rawSignature theo đúng thứ tự Alphabet MoMo quy định cho IPN callback v2
+    if (!signature || !secretKey || !accessKey) {
+      return false;
+    }
+
+    // Build raw signature in MoMo IPN v2 alphabetical field order
     const rawSignature =
       `accessKey=${accessKey}` +
       `&amount=${amount}` +
@@ -238,6 +197,8 @@ export class MomoStrategy implements PaymentStrategy {
       .update(rawSignature)
       .digest('hex');
 
-    return signature === checkSignature;
+    const a = Buffer.from(String(signature).toLowerCase(), 'utf8');
+    const b = Buffer.from(checkSignature.toLowerCase(), 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 }

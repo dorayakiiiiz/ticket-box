@@ -8,19 +8,7 @@ import { Concert, ConcertStatus } from '../entities/concert.entity';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 
-/**
- * CronService — Cronjob dọn dẹp đơn hàng "treo" Phase 4
- *
- * Chạy mỗi 5 phút, thực hiện 2 nhiệm vụ:
- *
- * 1. cancelExpiredOrders(): Tìm Order PENDING quá 15 phút → hủy + nhả vé Redis
- * 2. selfHealRedisRefunds(): Tìm Order CANCELLED nhưng isRefundedToRedis = false
- *    → hoàn vé bị bỏ sót (khi server crash sau khi update DB nhưng trước khi gọi Redis)
- *
- * Kịch bản bảo vệ:
- * - Khách vào VNPAY nhưng tắt máy không thanh toán → PENDING treo → cronjob hủy
- * - Server crash giữa chừng (DB đã CANCELLED, Redis chưa rollback) → self-healing bắt lại
- */
+// Handles expired pending orders, missed Redis rollbacks, and 24h event reminders
 @Injectable()
 export class CronService {
   constructor(
@@ -31,57 +19,39 @@ export class CronService {
     @InjectQueue('notification-queue') private readonly notificationQueue: Queue,
   ) {}
 
-  /**
-   * Cronjob chính — chạy mỗi 5 phút
-   *
-   * Gộp 2 nhiệm vụ vào 1 cron tick để giảm overhead scheduling
-   */
+  // Cancel expired PENDING orders and retry any missed Redis refunds every 5 minutes
   @Cron(CronExpression.EVERY_5_MINUTES)
   async handleExpiredOrders(): Promise<void> {
-    // [FIX] Lỗ hổng Distributed Cronjob Race Condition
-    // Sử dụng Redis SET NX để tạo Distributed Lock.
-    // Đảm bảo chỉ có 1 server (instance) duy nhất được phép chạy cronjob này tại 1 thời điểm,
-    // tránh việc nhiều server cùng query và trả vé lặp lại (double refund) trên Redis.
+    // Acquire distributed lock so only one instance runs cleanup per cycle
     const lockKey = 'cronjob:lock:handleExpiredOrders';
-    const lockTTL = 4 * 60; // Khóa trong 4 phút (cron chạy 5 phút/lần)
-    
+    const lockTTL = 4 * 60;
+
     const acquired = await this.redisService.acquireLock(lockKey, lockTTL);
     if (!acquired) {
-      this.logger.info('⏰ Cronjob: Server khác đang chạy quét đơn hàng. Bỏ qua để tránh Race Condition.');
+      this.logger.info('Cronjob: another instance holds lock, skipping expired order scan');
       return;
     }
 
-    this.logger.info('⏰ Cronjob: Bắt đầu quét đơn hàng treo (Đã giữ Lock)...');
+    this.logger.info('Cronjob: scanning expired pending orders');
 
     await this.cancelExpiredOrders();
     await this.selfHealRedisRefunds();
 
-    this.logger.info('⏰ Cronjob: Hoàn tất.');
-    // Không cần nhả lock (delete key) vì TTL 4 phút sẽ tự động nhả trước chu kỳ 5 phút tiếp theo,
-    // đồng thời ngăn các node khác chạy lặp lại nếu đồng hồ máy chủ bị lệch vài giây.
+    this.logger.info('Cronjob: completed expired order scan');
   }
 
-  /**
-   * Nhiệm vụ 1: Hủy đơn PENDING quá 15 phút
-   *
-   * Flow:
-   * 1. Query tất cả Order PENDING có createdAt < (now - 15 phút)
-   * 2. Với mỗi order:
-   *    a. Update status → CANCELLED
-   *    b. Gọi Redis rollbackBooking() trả vé
-   *    c. Set isRefundedToRedis = true
-   * 3. Nếu Redis rollback lỗi → vẫn save CANCELLED nhưng isRefundedToRedis = false
-   *    → selfHealRedisRefunds() sẽ bắt lại ở lần chạy kế tiếp
-   */
+  // Cancel PENDING orders older than 15m atomically and roll back Redis inventory
   private async cancelExpiredOrders(): Promise<void> {
     const expirationThreshold = new Date(Date.now() - 15 * 60 * 1000);
+    const orderRepo = this.dataSource.getRepository(Order);
 
-    const expiredOrders = await this.dataSource.getRepository(Order).find({
+    const expiredOrders = await orderRepo.find({
       where: {
         status: OrderStatus.PENDING,
         createdAt: LessThan(expirationThreshold),
       },
       relations: { ticketType: true, user: true },
+      withDeleted: true,
     });
 
     if (expiredOrders.length === 0) {
@@ -94,57 +64,52 @@ export class CronService {
 
     for (const order of expiredOrders) {
       try {
-        // Bước 1: Update DB → CANCELLED
-        order.status = OrderStatus.CANCELLED;
+        // Atomically transition PENDING -> CANCELLED so concurrent PAID webhooks are never overwritten
+        const updateResult = await orderRepo
+          .createQueryBuilder()
+          .update(Order)
+          .set({ status: OrderStatus.CANCELLED, isRefundedToRedis: false })
+          .where('id = :id AND status = :status', {
+            id: order.id,
+            status: OrderStatus.PENDING,
+          })
+          .execute();
 
-        // Bước 2: Gọi Redis rollback trả vé
+        if (!updateResult.affected) {
+          continue;
+        }
+
+        if (!order.ticketType?.id || !order.user?.id) {
+          await orderRepo.update(order.id, { isRefundedToRedis: true });
+          continue;
+        }
+
         await this.redisService.rollbackBooking(
           order.ticketType.id,
           order.user.id,
           order.quantity,
         );
 
-        // Bước 3: Đánh dấu Redis đã được hoàn vé
-        order.isRefundedToRedis = true;
-
-        await this.dataSource.getRepository(Order).save(order);
-
-        this.logger.info(
-          `✅ Hủy đơn ${order.orderCode}: CANCELLED + Redis rollback OK`,
-        );
+        await orderRepo.update(order.id, { isRefundedToRedis: true });
       } catch (error) {
-        // Redis rollback lỗi → vẫn save CANCELLED nhưng isRefundedToRedis = false
-        // selfHealRedisRefunds() sẽ thử lại lần sau
-        order.status = OrderStatus.CANCELLED;
-        order.isRefundedToRedis = false;
-        await this.dataSource.getRepository(Order).save(order);
-
         this.logger.error(
           { err: error },
-          `⚠️ Đơn ${order.orderCode}: DB → CANCELLED, nhưng Redis rollback THẤT BẠI. Sẽ thử lại lần sau.`,
+          `Order ${order.orderCode} cancelled in DB, but Redis rollback failed`,
         );
       }
     }
   }
 
-  /**
-   * Nhiệm vụ 2: Self-healing — hoàn vé Redis bị bỏ sót
-   *
-   * Tìm Order đã CANCELLED (hoặc FAILED) nhưng isRefundedToRedis = false
-   * → thử gọi Redis rollback lại
-   *
-   * Kịch bản kích hoạt:
-   * - cancelExpiredOrders() ở trên update DB xong nhưng Redis lỗi
-   * - Server crash giữa chừng (DB commit rồi, Redis chưa gọi)
-   * - processWebhookFailure() đánh FAILED nhưng chưa rollback Redis
-   */
+  // Retry Redis inventory rollback for cancelled/failed orders where isRefundedToRedis is false
   private async selfHealRedisRefunds(): Promise<void> {
-    const unrefundedOrders = await this.dataSource.getRepository(Order).find({
+    const orderRepo = this.dataSource.getRepository(Order);
+    const unrefundedOrders = await orderRepo.find({
       where: {
         status: In([OrderStatus.CANCELLED, OrderStatus.FAILED]),
         isRefundedToRedis: false,
       },
       relations: { ticketType: true, user: true },
+      withDeleted: true,
     });
 
     if (unrefundedOrders.length === 0) {
@@ -157,14 +122,21 @@ export class CronService {
 
     for (const order of unrefundedOrders) {
       try {
+        if (!order.ticketType?.id || !order.user?.id) {
+          this.logger.warn(
+            `🔧 Self-heal: Đơn ${order.orderCode} thiếu ticketType/user — đánh dấu hoàn tất để tránh kẹt`,
+          );
+          await orderRepo.update(order.id, { isRefundedToRedis: true });
+          continue;
+        }
+
         await this.redisService.rollbackBooking(
           order.ticketType.id,
           order.user.id,
           order.quantity,
         );
 
-        order.isRefundedToRedis = true;
-        await this.dataSource.getRepository(Order).save(order);
+        await orderRepo.update(order.id, { isRefundedToRedis: true });
 
         this.logger.info(
           `🔧 Self-heal OK: Đơn ${order.orderCode} đã hoàn vé Redis`,
@@ -178,15 +150,11 @@ export class CronService {
     }
   }
 
-  /**
-   * Nhiệm vụ 3: Nhắc nhở sự kiện trước 24 giờ
-   * 
-   * Chạy mỗi 30 phút. Tìm các concert sắp diễn ra (<= 24h) và chưa nhắc nhở
-   */
+  // Send 24h pre-event reminder emails every 30 minutes under a distributed lock
   @Cron(CronExpression.EVERY_30_MINUTES)
   async handleEventReminders(): Promise<void> {
     const lockKey = 'cronjob:lock:sendEventReminders';
-    const lockTTL = 20 * 60; // Khóa trong 20 phút
+    const lockTTL = 20 * 60;
 
     const acquired = await this.redisService.acquireLock(lockKey, lockTTL);
     if (!acquired) {
@@ -214,12 +182,10 @@ export class CronService {
       }
 
       for (const concert of concerts) {
-        // Chỉ nhắc những concert có giờ diễn ra lớn hơn hiện tại
         if (concert.date <= now) continue;
 
-        this.logger.info(`⏰ Tiến hành gửi nhắc nhở cho concert ${concert.name} (ID: ${concert.id})...`);
+        this.logger.info(`Sending reminders for concert ${concert.name} (${concert.id})`);
 
-        // Tìm tất cả vé đã thanh toán
         const orders = await this.dataSource.getRepository(Order).find({
           where: {
             concert: { id: concert.id },
@@ -228,36 +194,52 @@ export class CronService {
           relations: { user: true },
         });
 
-        let sentCount = 0;
+        // Deduplicate by email and enqueue idempotent bulk jobs
+        const seenEmails = new Set<string>();
+        const bulkJobs: Array<{ name: string; data: any; opts: any }> = [];
+
         for (const order of orders) {
-          const email = order.guestEmail || order.user?.email;
+          const rawEmail = order.guestEmail || order.user?.email;
+          const email = rawEmail?.trim().toLowerCase();
+          if (!email || seenEmails.has(email)) continue;
+          seenEmails.add(email);
+
           const name = order.guestName || order.user?.fullName || 'Khán giả';
 
-          if (!email) continue;
-
-          await this.notificationQueue.add('send-reminder', {
-            channel: 'EMAIL',
-            recipient: { 
-              email: email, 
-              phone: order.guestPhone || order.user?.phone, 
-              name: name 
-            },
-            templateId: 'send-reminder',
+          bulkJobs.push({
+            name: 'send-reminder',
             data: {
-              guestName: name,
-              concertName: concert.name,
-              eventDate: concert.date.toLocaleString('vi-VN'),
-              venue: concert.venue,
-              city: concert.city
+              channel: 'EMAIL',
+              recipient: {
+                email,
+                phone: order.guestPhone || order.user?.phone,
+                name,
+              },
+              templateId: 'send-reminder',
+              data: {
+                guestName: name,
+                concertName: concert.name,
+                eventDate: concert.date.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
+                venue: concert.venue,
+                city: concert.city,
+              },
+            },
+            opts: {
+              jobId: `reminder-${concert.id}-${email}`,
+              attempts: 3,
+              backoff: { type: 'exponential', delay: 2000 },
+              removeOnComplete: true,
             },
           });
+        }
 
-          sentCount++;
+        if (bulkJobs.length > 0) {
+          await this.notificationQueue.addBulk(bulkJobs);
         }
 
         concert.isReminded = true;
         await this.dataSource.getRepository(Concert).save(concert);
-        this.logger.info(`✅ Hoàn tất gửi ${sentCount} email nhắc nhở cho concert ${concert.name}`);
+        this.logger.info(`✅ Hoàn tất xếp hàng ${bulkJobs.length} email nhắc nhở cho concert ${concert.name}`);
       }
     } catch (error) {
       this.logger.error({ err: error }, 'Lỗi trong quá trình chạy cronjob reminder');

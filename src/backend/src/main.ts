@@ -7,12 +7,10 @@ import cookieParser from 'cookie-parser';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
-    // Tắt logger mặc định của NestJS, Pino sẽ thay thế sau khi app init
+    // Buffer bootstrap logs until PinoLogger is attached
     bufferLogs: true,
   });
 
-  // Dùng PinoLogger làm logger chính thức của toàn bộ NestJS
-  // bufferLogs: true giữ các log bootstrap lại, flush sau khi Pino sẵn sàng
   app.useLogger(app.get(Logger));
 
   app.enableCors({
@@ -26,16 +24,14 @@ async function bootstrap() {
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
+      forbidNonWhitelisted: true,
       transform: true,
     }),
   );
 
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  // [FIXED] Bật Graceful Shutdown.
-  // Khi Docker hoặc Server gởi lệnh tắt (SIGTERM), NestJS sẽ không sập ngay lập tức.
-  // Nó sẽ thông báo cho các module (như BullMQ Worker) ngưng nhận việc mới, 
-  // hoàn thành nốt các job đang chạy dở rồi mới an toàn tắt nguồn.
+  // Enable graceful shutdown so BullMQ workers finish active jobs before exiting on SIGTERM
   app.enableShutdownHooks();
 
   await app.listen(process.env.PORT ?? 8080);

@@ -17,7 +17,7 @@ export enum PaymentMethod {
 }
 
 @Entity('orders')
-// Index phục vụ cho Cronjob quét hóa đơn PENDING hết hạn
+// Index for the expired pending-order cleanup cron job
 @Index(['status', 'createdAt'])
 export class Order {
   @PrimaryGeneratedColumn('uuid')
@@ -36,33 +36,31 @@ export class Order {
   paymentMethod: PaymentMethod;
 
   @Column({ nullable: true })
-  paymentId: string; // VNPAY/MoMo transaction id
+  paymentId: string;
 
-  // Idempotency Key — UUID từ FE, dùng để liên kết booking request với order
-  // FE polling GET /booking/status?key=xxx sẽ tìm order theo key này
+  // Client-generated UUID linking a booking request to its async order
   @Column({ nullable: true, unique: true })
   idempotencyKey: string;
 
-  // Số lượng vé trong đơn hàng — ghi lại để truy vết
   @Column({ default: 1 })
   quantity: number;
 
-  // Cờ đánh dấu đã hoàn vé về Redis chưa — dùng bởi CronService self-healing
-  // Khi order bị CANCELLED/FAILED, cần rollback Redis availability
-  // Nếu Redis rollback lỗi → false → cronjob sẽ thử lại lần sau
+  // Tracks whether Redis inventory was rolled back for self-healing cron retries
   @Column({ default: false })
   isRefundedToRedis: boolean;
 
+  @Index()
   @ManyToOne(() => User, user => user.orders)
   user: User;
 
+  @Index()
   @ManyToOne(() => Concert)
   concert: Concert;
 
+  @Index()
   @ManyToOne(() => TicketType)
   ticketType: TicketType;
 
-  // Khách hàng vãng lai (hoặc thông tin người nhận vé)
   @Column({ nullable: true })
   guestName: string;
 

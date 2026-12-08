@@ -28,7 +28,10 @@ export class NotificationProcessor extends WorkerHost {
     
     try {
       const channelHandler = this.notificationFactory.getChannel(channel);
-      await channelHandler.send(recipient, templateId, data);
+      const sent = await channelHandler.send(recipient, templateId, data);
+      if (sent === false) {
+        throw new Error(`Channel ${channel} returned false for template ${templateId}`);
+      }
       
       this.logger.info(`Successfully sent ${templateId} notification via ${channel}`);
     } catch (error) {

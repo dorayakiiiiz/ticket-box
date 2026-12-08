@@ -1,4 +1,4 @@
-// Types khớp với backend entity — dùng cho admin dashboard và API thật
+// Types matching backend entities and API responses
 export type TicketType = {
   id: string;
   name: string;
@@ -30,14 +30,13 @@ export type Concert = {
   updatedAt: string;
 };
 
-// Response của GET /concerts/:id/availability
-// Đọc từ Redis — dùng bởi SWR poll 5 giây trên trang chi tiết concert
+// Response from GET /concerts/:id/availability backed by Redis
 export type TicketAvailabilityItem = {
   id: string;
   name: string;
   colorCode: string;
   totalQuantity: number;
-  available: number;  // Giá trị từ Redis (real-time)
+  available: number;
   soldOut: boolean;
 };
 
@@ -47,9 +46,7 @@ export type ConcertAvailability = {
   ticketTypes: TicketAvailabilityItem[];
 };
 
-// ─── Phase 3: Booking Types ─────────────────────────────────────────────────
-
-// Response của POST /booking (HTTP 202) — trả về ngay sau khi giữ vé thành công
+// Response from POST /booking (HTTP 202 Accepted)
 export type BookingResponse = {
   status: 'SUCCESS';
   message: string;
@@ -57,13 +54,11 @@ export type BookingResponse = {
   idempotencyKey: string;
 };
 
-// Response của GET /booking/status?key=xxx — FE polling mỗi 2 giây
+// Response from GET /booking/status?key=xxx
 export type BookingStatusResponse = {
   status: 'processing' | 'completed' | 'failed';
   orderId: string | null;
 };
-
-// ─── Ticket Type CRUD Payloads ───────────────────────────────────────────────
 
 export type CreateTicketTypePayload = {
   name: string;

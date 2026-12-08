@@ -4,8 +4,11 @@ import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
+import { InjectRedis } from '@nestjs-modules/ioredis';
+import Redis from 'ioredis';
 import { User } from '../entities/user.entity';
 import { Otp } from '../entities/otp.entity';
 import { Queue } from 'bullmq';
@@ -23,8 +26,9 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     @InjectQueue('notification-queue') private notificationQueue: Queue,
+    @InjectRedis() private readonly redis: Redis,
   ) {
-    // Cấu hình Supabase client để verify token nếu cần
+    // Initialize Supabase client for OAuth token verification
     this.supabase = createClient(
       this.configService.get<string>('SUPABASE_URL') || '',
       this.configService.get<string>('SUPABASE_ANON_KEY') || ''
@@ -48,15 +52,15 @@ export class AuthService {
       await this.userRepo.save(user);
     }
 
-    // Tạo mã OTP 6 số
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate a 6-digit OTP using crypto.randomInt
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + 5);
 
     const otp = this.otpRepo.create({ email: normalizedEmail, code: otpCode, expiresAt });
     await this.otpRepo.save(otp);
 
-    // Gửi email qua Queue (Bất đồng bộ)
+    // Dispatch email asynchronously via BullMQ
     await this.notificationQueue.add('send-otp', {
       channel: 'EMAIL',
       recipient: { email: normalizedEmail },
@@ -85,10 +89,10 @@ export class AuthService {
 
     user.isVerified = true;
     await this.userRepo.save(user);
-    await this.otpRepo.delete({ email });
+    await this.otpRepo.delete({ email: normalizedEmail });
 
     const token = this.jwtService.sign({ id: user.id, role: user.role });
-    return { token, user: { id: user.id, email: user.email, fullName: user.fullName, phone: user.phone, hasPassword: !!user.password } };
+    return { token, user: { id: user.id, email: user.email, fullName: user.fullName, phone: user.phone, role: user.role, hasPassword: !!user.password } };
   }
 
   async login(email: string, pass: string) {
@@ -107,7 +111,7 @@ export class AuthService {
   }
 
   async supabaseOAuthLogin(supabaseToken: string) {
-    // Frontend gọi Supabase OAuth, lấy được session token và gửi lên Backend đây
+    // Verify Supabase OAuth session token sent from the frontend
     const { data: { user: sbUser }, error } = await this.supabase.auth.getUser(supabaseToken);
     if (error || !sbUser) {
       throw new UnauthorizedException('Token Supabase không hợp lệ!');
@@ -124,7 +128,7 @@ export class AuthService {
       await this.userRepo.save(user);
     }
 
-    // Trả về JWT của hệ thống TicketBox
+    // Issue TicketBox JWT for the authenticated OAuth user
     const token = this.jwtService.sign({ id: user.id, role: user.role });
     return { token, user: { id: user.id, email: user.email, fullName: user.fullName, phone: user.phone, role: user.role, hasPassword: false } };
   }
@@ -138,15 +142,15 @@ export class AuthService {
       throw new BadRequestException('Tài khoản này được đăng nhập bằng Google. Vui lòng sử dụng tính năng Đăng nhập với Google.');
     }
 
-    // Tạo mã OTP 6 số
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate a 6-digit OTP using crypto.randomInt
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + 5);
 
     const otp = this.otpRepo.create({ email: normalizedEmail, code: otpCode, expiresAt });
     await this.otpRepo.save(otp);
 
-    // Gửi email qua Queue (Bất đồng bộ)
+    // Dispatch email asynchronously via BullMQ
     await this.notificationQueue.add('send-otp', {
       channel: 'EMAIL',
       recipient: { email: normalizedEmail },
@@ -180,12 +184,29 @@ export class AuthService {
     const hashed = await bcrypt.hash(newPassword, 10);
     user.password = hashed;
     await this.userRepo.save(user);
-    await this.otpRepo.delete({ email });
+    await this.otpRepo.delete({ email: normalizedEmail });
 
     return { message: 'Mật khẩu đã được khôi phục thành công. Vui lòng đăng nhập lại.' };
   }
 
-  // Cập nhật họ tên và số điện thoại của user đang đăng nhập
+  async getMe(userId: string) {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) {
+      throw new UnauthorizedException('Phiên đăng nhập không hợp lệ!');
+    }
+    return {
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        phone: user.phone,
+        role: user.role,
+        hasPassword: !!user.password,
+      },
+    };
+  }
+
+  // Update full name and phone number for the current user
   async updateProfile(userId: string, fullName?: string, phone?: string) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new BadRequestException('Người dùng không tồn tại!');
@@ -200,7 +221,7 @@ export class AuthService {
     };
   }
 
-  // Đổi mật khẩu — kiểm tra mật khẩu hiện tại trước, không cho phép tài khoản OAuth
+  // Verify current password and update to a new password (blocked for OAuth accounts)
   async changePassword(userId: string, currentPassword: string, newPassword: string) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new BadRequestException('Người dùng không tồn tại!');
@@ -220,19 +241,23 @@ export class AuthService {
     return { message: 'Đổi mật khẩu thành công.' };
   }
 
-  // Soft delete: vô hiệu hoá tài khoản, giữ lại Order/Ticket lịch sử
+  // Anonymize PII, soft-delete the user in a transaction, and revoke active JWTs in Redis
   async deleteAccount(userId: string) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new BadRequestException('Người dùng không tồn tại!');
 
-    // Dùng update() để SET NULL trực tiếp trên DB — không cần gán null lên object entity
-    await this.userRepo.update(userId, {
-      fullName: null,
-      phone: null,
-      password: null,
-      email: `deleted_${userId}@deleted.local`,
-    } as any);
-    await this.userRepo.softDelete(userId);
+    await this.userRepo.manager.transaction(async (manager) => {
+      await manager.update(User, userId, {
+        fullName: null,
+        phone: null,
+        password: null,
+        email: `deleted_${userId}@deleted.local`,
+      } as any);
+      await manager.softDelete(User, userId);
+    });
+
+    // Revoke any remaining 7-day JWTs for this deleted user
+    await this.redis.set(`revoked_user:${userId}`, '1', 'EX', 7 * 24 * 60 * 60);
 
     return { message: 'Tài khoản đã được xoá.' };
   }

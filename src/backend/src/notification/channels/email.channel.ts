@@ -42,17 +42,27 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
     this.logger.info('EmailChannel initialized with Nodemailer Strategy');
   }
 
+  private escapeHtml(value: unknown): string {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   private buildTemplate(templateId: string, data: any): { subject: string; html: string } {
+    const esc = (v: unknown) => this.escapeHtml(v);
     switch (templateId) {
       case 'send-otp':
         return {
           subject: 'Mã xác nhận đăng ký TicketZ',
-          html: `<b>Mã OTP của bạn là: <span style="font-size:24px; color:#CCFF00; background:#000; padding:4px 8px;">${data.otpCode}</span></b>. Mã có hiệu lực trong 5 phút.`,
+          html: `<b>Mã OTP của bạn là: <span style="font-size:24px; color:#CCFF00; background:#000; padding:4px 8px;">${esc(data.otpCode)}</span></b>. Mã có hiệu lực trong 5 phút.`,
         };
       case 'forgot-password':
         return {
           subject: 'Khôi phục mật khẩu TicketZ',
-          html: `<b>Mã OTP khôi phục mật khẩu của bạn là: <span style="font-size:24px; color:#CCFF00; background:#000; padding:4px 8px;">${data.otpCode}</span></b>. Mã có hiệu lực trong 5 phút. Nếu bạn không yêu cầu, vui lòng bỏ qua email này.`,
+          html: `<b>Mã OTP khôi phục mật khẩu của bạn là: <span style="font-size:24px; color:#CCFF00; background:#000; padding:4px 8px;">${esc(data.otpCode)}</span></b>. Mã có hiệu lực trong 5 phút. Nếu bạn không yêu cầu, vui lòng bỏ qua email này.`,
         };
       case 'send-ticket': {
         const ticketListHtml = data.tickets.map((t: any) => {
@@ -83,7 +93,7 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
                 <td style="padding: 20px; vertical-align: top; width: 70%; border-right: 1px dashed #444444;">
                   <!-- Concert Name -->
                   <h3 style="color: #ffffff; font-size: 24px; font-weight: 700; text-transform: uppercase; letter-spacing: -0.5px; margin: 0 0 16px 0; line-height: 1.2;">
-                    ${data.concertName}
+                    ${esc(data.concertName)}
                   </h3>
                   
                   <!-- Details Grid -->
@@ -101,11 +111,11 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
                     <tr>
                       <td width="50%" style="padding-bottom: 12px;">
                         <div style="color: #666666; font-size: 10px; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 2px;">Địa điểm</div>
-                        <div style="color: #ffffff; font-size: 13px; font-weight: bold;">${data.venue}</div>
+                        <div style="color: #ffffff; font-size: 13px; font-weight: bold;">${esc(data.venue)}</div>
                       </td>
                       <td width="50%" style="padding-bottom: 12px;">
                         <div style="color: #666666; font-size: 10px; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 2px;">Thành phố</div>
-                        <div style="color: #ffffff; font-size: 13px; font-weight: bold;">${data.city}</div>
+                        <div style="color: #ffffff; font-size: 13px; font-weight: bold;">${esc(data.city)}</div>
                       </td>
                     </tr>
                   </table>
@@ -115,7 +125,7 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
                     <tr>
                       <td width="50%" style="padding-top: 16px;">
                         <div style="color: #666666; font-size: 10px; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 2px;">Khu vực</div>
-                        <div style="color: ${color}; font-size: 13px; font-weight: bold; text-transform: uppercase;">${data.ticketTypeName}</div>
+                        <div style="color: ${color}; font-size: 13px; font-weight: bold; text-transform: uppercase;">${esc(data.ticketTypeName)}</div>
                       </td>
                       <td width="50%" style="padding-top: 16px;">
                         <div style="color: #666666; font-size: 10px; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 2px;">Giá vé</div>
@@ -152,15 +162,15 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
                 <table width="100%" cellpadding="0" cellspacing="0" style="color: #cccccc; font-size: 14px;">
                   <tr>
                     <td style="padding-bottom: 12px; width: 40%; color: #666666; text-transform: uppercase; font-size: 12px; font-weight: bold; letter-spacing: 1px;">Mã đơn hàng</td>
-                    <td style="padding-bottom: 12px; font-weight: bold; color: #ffffff;">${data.orderCode}</td>
+                    <td style="padding-bottom: 12px; font-weight: bold; color: #ffffff;">${esc(data.orderCode)}</td>
                   </tr>
                   <tr>
                     <td style="padding-bottom: 12px; color: #666666; text-transform: uppercase; font-size: 12px; font-weight: bold; letter-spacing: 1px;">Khách hàng</td>
-                    <td style="padding-bottom: 12px; font-weight: bold; color: #ffffff;">${data.guestName}</td>
+                    <td style="padding-bottom: 12px; font-weight: bold; color: #ffffff;">${esc(data.guestName)}</td>
                   </tr>
                   <tr>
                     <td style="color: #666666; text-transform: uppercase; font-size: 12px; font-weight: bold; letter-spacing: 1px;">Số lượng vé</td>
-                    <td style="font-weight: bold; color: #CCFF00;">${data.quantity} vé</td>
+                    <td style="font-weight: bold; color: #CCFF00;">${esc(data.quantity)} vé</td>
                   </tr>
                 </table>
               </div>
@@ -190,10 +200,10 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
           html: `
               <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #333; background: #0a0a0a; color: #fff; padding: 20px;">
                 <h1 style="color: #CCFF00; text-transform: uppercase;">TicketZ Reminder</h1>
-                <p>Xin chào ${data.guestName},</p>
-                <p>Sự kiện <b>${data.concertName}</b> sẽ diễn ra trong vòng chưa đầy 24 giờ nữa. Bạn đã chuẩn bị sẵn sàng chưa?</p>
-                <p><b>Thời gian:</b> ${data.eventDate}</p>
-                <p><b>Địa điểm:</b> ${data.venue}, ${data.city}</p>
+                <p>Xin chào ${esc(data.guestName)},</p>
+                <p>Sự kiện <b>${esc(data.concertName)}</b> sẽ diễn ra trong vòng chưa đầy 24 giờ nữa. Bạn đã chuẩn bị sẵn sàng chưa?</p>
+                <p><b>Thời gian:</b> ${esc(data.eventDate)}</p>
+                <p><b>Địa điểm:</b> ${esc(data.venue)}, ${esc(data.city)}</p>
                 <p>Vui lòng chuẩn bị sẵn mã QR vé điện tử (trong email nhận vé hoặc lịch sử mua vé) để check-in tại sự kiện.</p>
                 <br />
                 <p>Hẹn gặp bạn tại đêm diễn!</p>
@@ -204,7 +214,7 @@ export class EmailChannel implements INotificationChannel, OnModuleInit {
       default:
         return {
           subject: 'Thông báo từ TicketZ',
-          html: `<p>Nội dung thông báo: ${JSON.stringify(data)}</p>`,
+          html: `<p>Nội dung thông báo: ${esc(JSON.stringify(data))}</p>`,
         };
     }
   }

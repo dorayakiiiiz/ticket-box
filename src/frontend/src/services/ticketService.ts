@@ -19,15 +19,13 @@ export interface MyTicketOrder {
   };
   tickets: Array<{
     id: string;
-    qrCode: string; // Thực chất là UUID được backend sinh ra
-    status: string; // VALID, USED...
+    qrCode: string;
+    status: string;
   }>;
 }
 
 export const ticketService = {
-  /**
-   * Lấy danh sách vé (gom theo Order) của user hiện hành
-   */
+  // Fetch paid orders and e-tickets for the authenticated user
   getMyTickets: async (): Promise<MyTicketOrder[]> => {
     const res = await apiClient.get('/tickets/my-tickets');
     return res.data;

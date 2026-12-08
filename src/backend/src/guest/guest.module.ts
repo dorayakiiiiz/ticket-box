@@ -15,12 +15,12 @@ import { GuestSyncProcessor } from './guest-sync.processor';
   imports: [
     TypeOrmModule.forFeature([Concert, Order, Ticket, User, Guest]),
     BullModule.registerQueue({
-      name: 'ticketbox.sync-checkins',  // Tên queue
+      name: 'ticketbox.sync-guest-checkins',
       defaultJobOptions: {
         attempts: 3,           // Thử lại 3 lần nếu fail
         backoff: 5000,        // Chờ 5 giây rồi thử lại
         removeOnComplete: true,
-        removeOnFail: false,
+        removeOnFail: { count: 200 },
       },
     }),
   ],
